@@ -18,9 +18,10 @@ from typing import Any
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from app.openai_models import DEFAULT_TEXT_MODEL, completion_parameters
 
 REQUIRED_ACTIONS = {"translate", "localize", "bilingual"}
-DEFAULT_MODEL = os.getenv("LESSON_TRANSLATION_MODEL", "gpt-4o")
+DEFAULT_MODEL = os.getenv("LESSON_TRANSLATION_MODEL", DEFAULT_TEXT_MODEL)
 PROMPT_VERSION = "lesson-thai-translation-v3"
 
 SYSTEM_PROMPT = """You are translating English-learning lesson material for Thai learners.
@@ -176,7 +177,7 @@ def _translate_batch(
     }
     completion = client.chat.completions.create(
         model=model,
-        temperature=0,
+        **completion_parameters(model, temperature=0),
         response_format=_response_format(),
         messages=[
             {"role": "system", "content": SYSTEM_PROMPT},

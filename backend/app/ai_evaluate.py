@@ -6,12 +6,14 @@ from typing import Any, Dict, Optional, Tuple
 from flask import Blueprint, jsonify, request
 
 from app.revenuecat_membership import is_guest_revenuecat_app_user_id
+from app.openai_models import DEFAULT_TEXT_MODEL, completion_parameters
 from openai import OpenAI
 
 from app.supabase_client import supabase
 
 bp = Blueprint("ai_evaluate", __name__)
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+GRADING_MODEL = DEFAULT_TEXT_MODEL
 
 
 CONTRACTIONS_MAP = {
@@ -312,9 +314,8 @@ def evaluate_with_gpt(
         original_marked_incorrect=original_marked_incorrect,
     )
     completion = client.chat.completions.create(
-        model="gpt-4o-mini",
-        temperature=0.2,
-        max_tokens=180,
+        model=GRADING_MODEL,
+        **completion_parameters(GRADING_MODEL, temperature=0.2, max_tokens=180),
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -549,7 +550,7 @@ def evaluate_answer():
     used_gpt = False
 
     result_payload: Dict[str, Any] = {}
-    ai_model_used = "gpt-4o-mini"
+    ai_model_used = GRADING_MODEL
 
     match_kind = None
     if exercise_type == "sentence_transform":

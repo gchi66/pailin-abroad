@@ -37,6 +37,25 @@ def test_sentence_transform_matcher_accepts_safe_contraction_variants():
     assert ai_module.answer_match_kind("this", "is") is None
 
 
+def test_written_answer_grader_uses_replacement_model(monkeypatch):
+    client = FakeOpenAI(
+        payload='{"correct":true,"score":1,"feedback_en":"Nice work!","feedback_th":"ทำได้ดี!"}'
+    )
+    monkeypatch.setattr(ai_module, "client", client)
+
+    result = ai_module.evaluate_with_gpt(
+        exercise_type="open",
+        question="Where are you going?",
+        user_answer="I am going home.",
+        correct_answer="I am going home.",
+    )
+
+    assert result["correct"] is True
+    assert client.calls[0]["model"] == "gpt-6-luna"
+    assert client.calls[0]["reasoning_effort"] == "none"
+    assert client.calls[0]["max_completion_tokens"] == 180
+
+
 def test_fill_blank_matcher_uses_complete_values_and_authored_alternatives():
     assert ai_module._fill_blank_answer_match_kind("is", "is") == "canonical"
     assert ai_module._fill_blank_answer_match_kind("this", "is") is None
@@ -356,6 +375,9 @@ def test_generates_complete_structured_review_answer():
         client=client,
     )
     assert answer == "My parents aren't home."
+    assert client.calls[0]["model"] == "gpt-6-luna"
+    assert client.calls[0]["reasoning_effort"] == "none"
+    assert client.calls[0]["max_completion_tokens"] == 180
     assert client.calls[0]["temperature"] == 0
     assert client.calls[0]["response_format"] == {"type": "json_object"}
 
@@ -1183,7 +1205,7 @@ def test_non_exact_fill_blank_hides_ai_answer_and_asks_a_question(monkeypatch):
     rpc_params = fake_supabase.rpc_calls[0][1]
     assert rpc_params["p_grading_method"] == "ai"
     assert rpc_params["p_ai_score"] == 0.25
-    assert rpc_params["p_ai_model"] == "gpt-4o-mini"
+    assert rpc_params["p_ai_model"] == "gpt-6-luna"
     assert captured["instruction"] == "Complete the sentence"
     assert captured["question"] == "Question 1 _____"
     assert captured["review_answer"] == "Question 1 secret."

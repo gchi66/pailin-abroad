@@ -10,11 +10,12 @@ from typing import Any
 from flask import Blueprint, jsonify, request
 from openai import OpenAI
 
+from app.openai_models import DEFAULT_TEXT_MODEL, completion_parameters
 from app.supabase_client import create_auth_client, supabase_admin
 
 
 practice_review_answers = Blueprint("practice_review_answers", __name__)
-REVIEW_MODEL = os.getenv("PRACTICE_REVIEW_ANSWER_MODEL", "gpt-4o-mini")
+REVIEW_MODEL = os.getenv("PRACTICE_REVIEW_ANSWER_MODEL", DEFAULT_TEXT_MODEL)
 
 
 def _text(value: Any) -> str:
@@ -59,8 +60,7 @@ def _generate_review_answer(exercise: dict[str, Any], item: dict[str, Any]) -> s
     }
     response = OpenAI(api_key=os.getenv("OPENAI_API_KEY")).chat.completions.create(
         model=REVIEW_MODEL,
-        temperature=0,
-        max_tokens=150,
+        **completion_parameters(REVIEW_MODEL, temperature=0, max_tokens=150),
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": (

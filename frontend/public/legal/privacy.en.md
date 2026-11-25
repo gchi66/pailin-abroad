@@ -40,7 +40,7 @@ We collect information in three ways: information you provide directly, informat
 - Product interaction data, such as screens visited, features used, taps, and session activity.
 - Device, app, diagnostic, performance, and limited network telemetry data.
 - Cookie, mobile SDK, and similar identifier data.
-- Session replay data that helps us understand how the Service is used and diagnose problems. We apply privacy controls designed to avoid capturing sensitive inputs. In our mobile app, text inputs and images are masked, and application logs and network request and response bodies are not collected.
+- Session replay data that helps us understand how the Service is used and diagnose problems. We apply privacy controls designed to avoid capturing sensitive inputs. In our mobile app, ordinary on-screen text and images may be captured, while text-input fields are explicitly masked. Application logs and network request and response bodies are not collected.
 
 2.3 Information from Third Parties
 - Google and Apple login information when you choose one of those sign-in methods.
@@ -73,7 +73,7 @@ We use Cookies, mobile software development kits (SDKs), and similar technologie
 
 We use PostHog as an analytics service provider. PostHog may process account identifiers, including user ID, email address, and username; product interactions and session activity; device, app, diagnostic, and performance information; membership status; and session replay data. This information may be associated with your account so that we can understand how people use the Service and improve it.
 
-Session replay is designed to show navigation and interactions within the Service. We apply privacy controls designed to avoid capturing sensitive inputs. In our mobile app, text inputs and images are masked, and application logs and network request and response bodies are not collected. We do not use PostHog data for cross-app advertising and do not sell it to data brokers.
+Session replay is designed to show navigation and interactions within the Service. We apply privacy controls designed to avoid capturing sensitive inputs. In our mobile app, ordinary on-screen text and images may be captured, while text-input fields are explicitly masked. Application logs and network request and response bodies are not collected. We do not use PostHog data for cross-app advertising and do not sell it to data brokers.
 
 ------------------------------------------------------------
 6. Email Communications

@@ -11,6 +11,7 @@ from typing import Any, Iterable, Mapping
 from flask import Blueprint, jsonify, request
 
 from app.ai_evaluate import (
+    GRADING_MODEL,
     answer_match_kind,
     _personalize_feedback,
     _remove_correct_answer,
@@ -436,7 +437,7 @@ def _ai_result(
         "feedback_en": feedback_en,
         "feedback_th": feedback_th,
         "grading_method": "ai",
-        "ai_model": "gpt-4o-mini",
+        "ai_model": GRADING_MODEL,
     }
 
 

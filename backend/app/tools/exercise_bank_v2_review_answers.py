@@ -10,8 +10,9 @@ from typing import Any, Mapping
 
 from openai import OpenAI
 
+from app.openai_models import DEFAULT_TEXT_MODEL, completion_parameters
 
-REVIEW_ANSWER_MODEL = os.getenv("EXERCISE_BANK_REVIEW_ANSWER_MODEL", "gpt-4o-mini")
+REVIEW_ANSWER_MODEL = os.getenv("EXERCISE_BANK_REVIEW_ANSWER_MODEL", DEFAULT_TEXT_MODEL)
 REVIEW_ANSWER_PROMPT_VERSION = "exercise-bank-review-answer-v1"
 REVIEW_CONTENT_KEYS = {"review_answer", "review_answer_meta"}
 
@@ -110,8 +111,7 @@ def generate_review_answer(
     )
     completion = ai_client.chat.completions.create(
         model=model,
-        temperature=0,
-        max_tokens=180,
+        **completion_parameters(model, temperature=0, max_tokens=180),
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": system_prompt},
