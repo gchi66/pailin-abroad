@@ -14,3 +14,5 @@ supabase>=2.0.0            # Supabase client library
 openai>=1.0.0              # OpenAI API client
 gunicorn>=21.0,<22.0     # WSGI HTTP server for UNIX
 requests>=2.0,<3.0       # HTTP client for Postmark API
+google-api-python-client>=2.0  # Google Sheets importer
+google-auth>=2.0           # Service-account credentials for Google Sheets

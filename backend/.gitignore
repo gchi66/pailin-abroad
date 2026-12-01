@@ -20,6 +20,8 @@ tests/*
 !tests/test_seed_placement_test.py
 !tests/test_speaking_coach_parser.py
 !tests/test_speaking_coach_importer.py
+!tests/test_prepare_vocab_importer.py
+!tests/test_daily_challenge.py
 !tests/test_speaking_coach_routes.py
 !tests/test_speaking_coach_evaluator.py
 !tests/test_speaking_coach_audio.py

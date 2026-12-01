@@ -8,6 +8,7 @@ from app.ai_evaluate import bp as ai_evaluate_bp
 from app.practice_review_answers import practice_review_answers
 from app.exercise_bank_v2 import exercise_bank_v2
 from app.speaking_coach import speaking_coach
+from app.daily_challenge import daily_challenge
 from app.config import Config
 
 def create_app():
@@ -55,4 +56,5 @@ def create_app():
     app.register_blueprint(practice_review_answers)
     app.register_blueprint(exercise_bank_v2)
     app.register_blueprint(speaking_coach)
+    app.register_blueprint(daily_challenge)
     return app

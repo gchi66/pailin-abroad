@@ -1,0 +1,704 @@
+"""Five resumable vocabulary, grammar, and speaking questions."""
+
+from datetime import datetime, time, timedelta, timezone
+import random
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from flask import Blueprint, jsonify, request
+
+from app.supabase_client import create_auth_client, supabase_admin
+from app.exercise_bank_v2 import _grade_question, _review_answer, _sanitize_content, _sanitize_example_content
+from app.speaking_coach import (
+    ALLOWED_AUDIO_MIME_TYPES, MAX_AUDIO_BYTES, _looks_like_wav,
+    _prompt_audio_url, _reserve_speaking_coach_usage, _speaking_coach_limit_response,
+)
+from app.speaking_coach_evaluator import evaluate_speaking_attempt
+
+
+daily_challenge = Blueprint("daily_challenge", __name__)
+STAGES = ("Beginner", "Intermediate", "Advanced", "Expert")
+ITEM_COUNT = 5
+REPEAT_DAYS = 90
+
+
+def _user_id():
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return None
+    try:
+        response = create_auth_client().auth.get_user(header[7:])
+        return response.user.id if response.user else None
+    except Exception:
+        return None
+
+
+def _zone(name):
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("An IANA timezone is required")
+    try:
+        return ZoneInfo(name), name
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError("Invalid IANA timezone") from exc
+
+
+def _level_stage(level):
+    if not isinstance(level, int) or not 1 <= level <= 16:
+        raise ValueError("Invalid current level")
+    return STAGES[(level - 1) // 4]
+
+
+def _today_and_deadline(zone):
+    now = datetime.now(zone)
+    deadline = datetime.combine(now.date(), time(22, 0), zone).astimezone(timezone.utc)
+    return now.date(), deadline
+
+
+def _session_items(session_id):
+    result = (supabase_admin.table("daily_challenge_items")
+              .select("id,position,source_type,source_key,presentation,status,shown_at,"
+                      "answered_at,answer_payload,is_correct")
+              .eq("session_id", session_id).order("position").execute())
+    return result.data or []
+
+
+def _question(source_key):
+    result = (supabase_admin.table("prepare_vocab_questions")
+              .select("source_key,vocab_id,context_sentence_en,context_sentence_th,"
+                      "options_th,correct_option,is_active")
+              .eq("source_key", source_key).single().execute())
+    return result.data or {}
+
+
+def _current_item(session, items):
+    item = next((row for row in items if row["status"] == "pending"), None)
+    if item is None or session["status"] != "in_progress":
+        return None
+    if item.get("shown_at") is None:
+        shown_at = datetime.now(timezone.utc).isoformat()
+        result = (supabase_admin.table("daily_challenge_items")
+                  .update({"shown_at": shown_at}).eq("id", item["id"])
+                  .is_("shown_at", "null").execute())
+        if result.data:
+            item["shown_at"] = shown_at
+    if item["source_type"] in ("exercise_bank", "lesson_practice"):
+        return {"id": item["id"], "position": item["position"], "type": "grammar",
+                **item["presentation"]["display"]}
+    if item["source_type"] == "speaking_coach":
+        return {"id": item["id"], "position": item["position"], "type": "speaking",
+                **item["presentation"]["display"]}
+    question = _question(item["source_key"])
+    if not question or not question.get("is_active"):
+        raise ValueError("A challenge question is no longer available")
+    vocab = (supabase_admin.table("prepare_vocab")
+             .select("word_en,audio_lesson_external_id,audio_key")
+             .eq("id", question["vocab_id"]).single().execute()).data
+    return {
+        "id": item["id"],
+        "position": item["position"],
+        "type": "vocab",
+        "word_en": vocab["word_en"],
+        "context_sentence_en": question["context_sentence_en"],
+        "context_sentence_th": question.get("context_sentence_th"),
+        "options_th": item["presentation"]["options_th"],
+        "audio_lesson_external_id": vocab["audio_lesson_external_id"],
+        "audio_key": vocab["audio_key"],
+    }
+
+
+def _response(session, *, last_answer=None):
+    items = _session_items(session["id"])
+    completed = sum(row["status"] == "answered" for row in items)
+    return {
+        "session_id": session["id"],
+        "challenge_date": session["challenge_date"],
+        "timezone": session["timezone"],
+        "deadline_at": session["deadline_at"],
+        "level": session["level"],
+        "status": session["status"],
+        "completed_count": completed,
+        "total_count": ITEM_COUNT,
+        "current_item": _current_item(session, items),
+        "last_answer": last_answer,
+        "results": [{"position": row["position"], "is_correct": row["is_correct"]}
+                    for row in items if row["status"] == "answered"],
+    }
+
+
+def _complete_if_ready(session):
+    if session["status"] != "in_progress":
+        return session
+    items = _session_items(session["id"])
+    if len(items) != ITEM_COUNT or not all(row["status"] == "answered" for row in items):
+        return session
+    completed_at = max(row["answered_at"] for row in items)
+    updated = (supabase_admin.table("daily_challenge_sessions")
+               .update({"status": "completed", "completed_at": completed_at})
+               .eq("id", session["id"]).eq("status", "in_progress").execute()).data
+    return updated[0] if updated else (supabase_admin.table("daily_challenge_sessions")
+                                       .select("*").eq("id", session["id"])
+                                       .single().execute()).data
+
+
+def _recently_shown(user_id, today, source_type="prepare_vocab"):
+    cutoff = (today - timedelta(days=REPEAT_DAYS)).isoformat()
+    sessions = (supabase_admin.table("daily_challenge_sessions")
+                .select("id").eq("user_id", user_id)
+                .gte("challenge_date", cutoff).execute()).data or []
+    if not sessions:
+        return {}
+    result = (supabase_admin.table("daily_challenge_items")
+              .select("source_key,shown_at").eq("source_type", source_type)
+              .in_("session_id", [row["id"] for row in sessions])
+              .not_.is_("shown_at", "null").execute())
+    last_shown = {}
+    for row in result.data or []:
+        key, shown = row["source_key"], row["shown_at"]
+        if key not in last_shown or shown > last_shown[key]:
+            last_shown[key] = shown
+    return last_shown
+
+
+def _pick_questions(questions, last_shown, seed, count=ITEM_COUNT):
+    rng = random.Random(seed)
+    unseen = [row for row in questions if row["source_key"] not in last_shown]
+    rng.shuffle(unseen)
+    selected = unseen[:count]
+    if len(selected) < count:
+        repeated = [row for row in questions if row["source_key"] in last_shown]
+        rng.shuffle(repeated)
+        repeated.sort(key=lambda row: last_shown[row["source_key"]])
+        selected.extend(repeated[:count - len(selected)])
+    return selected
+
+
+def _select_questions(level, user_id, today, count=ITEM_COUNT):
+    vocab = (supabase_admin.table("prepare_vocab")
+             .select("id,audio_lesson_external_id").eq("difficulty_stage", _level_stage(level))
+             .execute()).data or []
+    if level == 1:
+        vocab = [row for row in vocab if row["audio_lesson_external_id"].startswith("1.")]
+    questions = []
+    for start in range(0, len(vocab), 100):
+        ids = [row["id"] for row in vocab[start:start + 100]]
+        result = (supabase_admin.table("prepare_vocab_questions")
+                  .select("source_key,options_th,correct_option,vocab_id")
+                  .in_("vocab_id", ids).eq("is_active", True).execute())
+        questions.extend(result.data or [])
+    if len(questions) < count:
+        raise ValueError("Not enough eligible vocabulary questions for this level")
+    last_shown = _recently_shown(user_id, today)
+    return _pick_questions(questions, last_shown, f"{user_id}:{today.isoformat()}:vocab", count)
+
+
+def _rows(table, fields, *, ids=None, key="id"):
+    output = []
+    for offset in range(0, 100000, 1000):
+        query = supabase_admin.table(table).select(fields)
+        if ids is not None:
+            query = query.in_(key, ids)
+        batch = query.order("id").range(offset, offset + 999).execute().data or []
+        output.extend(batch)
+        if len(batch) < 1000:
+            break
+    return output
+
+
+def _topic_unlock_level(value):
+    levels = [int(match) for match in re.findall(r"(?:^|[\s,;])([0-9]{1,2})\.", value or "")]
+    return max(levels) if levels else 99
+
+
+def _grammar_candidates(level):
+    candidates = []
+    topics = [row for row in _rows("exercise_bank_topics", "id,lesson_external_id,is_active")
+              if row.get("is_active") and _topic_unlock_level(row.get("lesson_external_id")) <= level]
+    topic_ids = [row["id"] for row in topics]
+    for start in range(0, len(topic_ids), 100):
+        exercises = [row for row in _rows("exercise_bank_exercises",
+                     "id,topic_id,exercise_type,display_type,display_type_th,prompt,prompt_th,is_active",
+                     ids=topic_ids[start:start + 100], key="topic_id") if row.get("is_active")]
+        for offset in range(0, len(exercises), 100):
+            group = exercises[offset:offset + 100]
+            by_id = {row["id"]: row for row in group}
+            question_rows = _rows("exercise_bank_questions",
+                    "id,exercise_id,content,content_th,practice_order,is_active,is_example",
+                    ids=list(by_id), key="exercise_id")
+            examples = {}
+            for example in question_rows:
+                if example.get("is_active") and example.get("is_example"):
+                    examples.setdefault(example["exercise_id"], _sanitize_example_content(example.get("content") or {}))
+            for question in question_rows:
+                if not question.get("is_active") or question.get("is_example") or not question.get("practice_order"):
+                    continue
+                exercise = by_id[question["exercise_id"]]
+                content = question.get("content") or {}
+                if not isinstance(content, dict):
+                    continue
+                if exercise["exercise_type"] == "multiple_choice" and not content.get("options"):
+                    continue
+                candidates.append({
+                    "source_type": "exercise_bank", "source_key": str(question["id"]),
+                    "presentation": {
+                        "exercise": exercise, "question": question,
+                        "display": {
+                            "exercise_type": exercise["exercise_type"],
+                            "display_type": exercise["display_type"],
+                            "display_type_th": exercise.get("display_type_th"),
+                            "prompt": exercise["prompt"], "prompt_th": exercise.get("prompt_th"),
+                            "content": _sanitize_content(content),
+                            "content_th": _sanitize_content(question.get("content_th") or {}),
+                            "example": examples.get(exercise["id"]),
+                        },
+                    },
+                })
+    # Lesson Practice adds coverage where Exercise Bank topics are sparse.
+    lessons = [row for row in _rows("lessons", "id,level") if isinstance(row.get("level"), int) and row["level"] <= level]
+    lesson_ids = [row["id"] for row in lessons]
+    lesson_images = {row["image_key"]: row["url"] for row in _rows("lesson_images", "id,image_key,url")}
+    for start in range(0, len(lesson_ids), 100):
+        for exercise in _rows("practice_exercises",
+                "id,lesson_id,kind,title,title_th,prompt_md,prompt_th,items",
+                ids=lesson_ids[start:start + 100], key="lesson_id"):
+            if exercise.get("kind") not in ("multiple_choice", "fill_blank", "sentence_transform", "open"):
+                continue
+            source_example = next((entry for entry in exercise.get("items") or []
+                                   if isinstance(entry, dict) and str(entry.get("number", "")).lower() == "example"), None)
+            example = ({"text": source_example.get("text") or "",
+                        "example_answer": source_example.get("display_answer") or source_example.get("answer") or "",
+                        "example_is_correct": str(source_example.get("correct", "")).lower() == "yes"}
+                       if source_example else None)
+            for index, entry in enumerate(exercise.get("items") or []):
+                if not isinstance(entry, dict) or str(entry.get("number", "")).lower() == "example":
+                    continue
+                if any(option.get("image_key") for option in entry.get("options") or [] if isinstance(option, dict)):
+                    continue
+                accepted = entry.get("answers_v2") or [entry.get("answer")]
+                accepted = [value for group in accepted for value in (group if isinstance(group, list) else [group]) if value]
+                content = {"text": entry.get("text") or "", "options": entry.get("options") or [],
+                           "blanks": entry.get("blanks") or [], "accepted_answers": accepted,
+                           "review_answer": entry.get("display_answer") or entry.get("answer")}
+                if entry.get("image_key"):
+                    image_url = lesson_images.get(entry["image_key"])
+                    if not image_url:
+                        continue
+                    content["image_url"] = image_url
+                if exercise["kind"] == "multiple_choice":
+                    if not content["options"] or not entry.get("answer"):
+                        continue
+                    content["correct_option"] = entry.get("answer")
+                elif exercise["kind"] == "sentence_transform" and str(entry.get("correct", "")).lower() in ("yes", "no"):
+                    content["is_correct"] = str(entry["correct"]).lower() == "yes"
+                elif not entry.get("answer") and not entry.get("answers_v2"):
+                    continue
+                normalized = {"exercise_type": exercise["kind"], "prompt": exercise.get("prompt_md") or exercise.get("title") or ""}
+                candidates.append({
+                    "source_type": "lesson_practice", "source_key": f'{exercise["id"]}:{index}',
+                    "presentation": {
+                        "exercise": normalized, "question": {"content": content},
+                        "display": {"exercise_type": exercise["kind"], "display_type": exercise.get("title") or exercise["kind"],
+                                    "display_type_th": exercise.get("title_th"), "prompt": normalized["prompt"],
+                                    "prompt_th": exercise.get("prompt_th"), "content": _sanitize_content(content),
+                                    "content_th": {"text": entry.get("text_th") or ""},
+                                    "example": example},
+                    },
+                })
+    return candidates
+
+
+def _pick_grammar(pool, last_shown, seed, count):
+    by_type = {}
+    for row in pool:
+        kind = row["presentation"]["display"]["exercise_type"]
+        by_type.setdefault(kind, []).append(row)
+    kinds = list(by_type)
+    random.Random(seed).shuffle(kinds)
+    selected = []
+    for kind in kinds[:count]:
+        selected.extend(_pick_questions(by_type[kind], last_shown, f"{seed}:{kind}", 1))
+    if len(selected) < count:
+        used = {(row["source_type"], row["source_key"]) for row in selected}
+        remaining = [row for row in pool if (row["source_type"], row["source_key"]) not in used]
+        selected.extend(_pick_questions(remaining, last_shown, f"{seed}:rest", count - len(selected)))
+    return selected
+
+
+def _speaking_candidates(level):
+    lessons = [row for row in _rows("lessons", "id,level")
+               if isinstance(row.get("level"), int) and 2 <= row["level"] <= level]
+    lesson_ids = [row["id"] for row in lessons]
+    candidates = []
+    for start in range(0, len(lesson_ids), 100):
+        practices = [row for row in _rows("speaking_coach_practice_sets",
+                     "id,lesson_id,practice_type,focus,tip_en,tip_th,is_active",
+                     ids=lesson_ids[start:start + 100], key="lesson_id") if row.get("is_active")]
+        for offset in range(0, len(practices), 100):
+            group = practices[offset:offset + 100]
+            by_id = {row["id"]: row for row in group}
+            for question in _rows("speaking_coach_questions",
+                    "id,practice_set_id,prompt_en,prompt_th,target_answers,examples,"
+                    "prompt_audio_key,focus,focus_items,is_active",
+                    ids=list(by_id), key="practice_set_id"):
+                if not question.get("is_active"):
+                    continue
+                practice = by_id[question["practice_set_id"]]
+                candidates.append({
+                    "source_type": "speaking_coach", "source_key": str(question["id"]),
+                    "presentation": {
+                        "practice_type": practice["practice_type"],
+                        "focus": question.get("focus") or practice.get("focus") or "",
+                        "focus_items": question.get("focus_items") or [],
+                        "prompt_en": question.get("prompt_en"), "prompt_th": question.get("prompt_th"),
+                        "target_answers": question.get("target_answers") or [],
+                        "examples": question.get("examples") or [],
+                        "display": {
+                            "practice_type": practice["practice_type"],
+                            "prompt_en": question.get("prompt_en"), "prompt_th": question.get("prompt_th"),
+                            "tip_en": practice.get("tip_en"), "tip_th": practice.get("tip_th"),
+                            "examples": question.get("examples") or [],
+                            "prompt_audio_url": _prompt_audio_url(question.get("prompt_audio_key")),
+                        },
+                    },
+                })
+    return candidates
+
+
+def _fill_items(session, user_id, today):
+    existing = _session_items(session["id"])
+    if len(existing) >= ITEM_COUNT:
+        return
+    level = session["level"]
+    grammar_count = 0 if level == 1 else 1 if level <= 4 else 2 if level <= 8 else 3
+    speaking = []
+    if level > 1:
+        pool = _speaking_candidates(level)
+        if pool:
+            speaking = _pick_questions(pool, _recently_shown(user_id, today, "speaking_coach"),
+                                       f"{user_id}:{today.isoformat()}:speaking", 1)
+        else:
+            grammar_count += 1
+    grammar = []
+    if grammar_count:
+        pool = _grammar_candidates(level)
+        last_shown = {**_recently_shown(user_id, today, "exercise_bank"),
+                      **_recently_shown(user_id, today, "lesson_practice")}
+        grammar = _pick_grammar(pool, last_shown, f"{user_id}:{today.isoformat()}:grammar", grammar_count)
+    vocabulary = _select_questions(level, user_id, today, ITEM_COUNT - len(grammar) - len(speaking))
+    selected = vocabulary + grammar + speaking
+    random.Random(f"{user_id}:{today.isoformat()}:order").shuffle(selected)
+    occupied = {row["position"] for row in existing}
+    used = {(row["source_type"], row["source_key"]) for row in existing}
+    candidates = [row for row in selected if (row.get("source_type", "prepare_vocab"), row["source_key"]) not in used]
+    if len(candidates) < ITEM_COUNT - len(occupied):
+        raise ValueError("Could not complete this challenge's question set")
+    rows = [{
+        "session_id": session["id"],
+        "position": position,
+        "source_type": question.get("source_type", "prepare_vocab"),
+        "source_key": question["source_key"],
+        # Server-only table: snapshot the key so a later Sheet reimport cannot
+        # change grading for a question already presented today.
+        "presentation": question.get("presentation") or {
+            "options_th": question["options_th"], "correct_option": question["correct_option"]},
+    } for position, question in zip(
+        [position for position in range(1, ITEM_COUNT + 1) if position not in occupied],
+        candidates,
+    )]
+    if rows:
+        try:
+            supabase_admin.table("daily_challenge_items").insert(rows).execute()
+        except Exception:
+            # A concurrent start may have filled these positions first.
+            if len(_session_items(session["id"])) < ITEM_COUNT:
+                raise
+
+
+@daily_challenge.post("/api/daily-challenge/start")
+def start_challenge():
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        payload = request.get_json(silent=True) or {}
+        zone, zone_name = _zone(payload.get("timezone"))
+        today, deadline = _today_and_deadline(zone)
+        result = (supabase_admin.table("daily_challenge_sessions")
+                  .select("*").eq("user_id", user_id)
+                  .eq("challenge_date", today.isoformat()).maybe_single().execute())
+        session = result.data
+        if session is None:
+            if datetime.now(timezone.utc) >= deadline:
+                return jsonify({"error": "Today's challenge closed at 10 PM"}), 409
+            user = (supabase_admin.table("users").select("current_level")
+                    .eq("id", user_id).single().execute()).data
+            level = user["current_level"]
+            _level_stage(level)
+            try:
+                session = (supabase_admin.table("daily_challenge_sessions").insert({
+                    "user_id": user_id,
+                    "challenge_date": today.isoformat(),
+                    "timezone": zone_name,
+                    "deadline_at": deadline.isoformat(),
+                    "level": level,
+                }).execute()).data[0]
+            except Exception:
+                # The unique user/date constraint makes concurrent starts safe.
+                session = (supabase_admin.table("daily_challenge_sessions")
+                           .select("*").eq("user_id", user_id)
+                           .eq("challenge_date", today.isoformat())
+                           .maybe_single().execute()).data
+                if session is None:
+                    raise
+        if session["status"] == "in_progress":
+            session = _complete_if_ready(session)
+        if session["status"] == "in_progress":
+            if datetime.now(timezone.utc) >= datetime.fromisoformat(session["deadline_at"].replace("Z", "+00:00")):
+                updated = (supabase_admin.table("daily_challenge_sessions")
+                           .update({"status": "expired"}).eq("id", session["id"])
+                           .eq("status", "in_progress").execute()).data
+                session = updated[0] if updated else (supabase_admin.table("daily_challenge_sessions")
+                                                      .select("*").eq("id", session["id"])
+                                                      .single().execute()).data
+            else:
+                _fill_items(session, user_id, today)
+        return jsonify(_response(session))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        print(f"Daily Challenge start failed: {exc}")
+        return jsonify({"error": "Could not start Daily Challenge"}), 500
+
+
+@daily_challenge.post("/api/daily-challenge/items/<item_id>/answer")
+def answer_item(item_id):
+    received_at = datetime.now(timezone.utc)
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        payload = request.get_json(silent=True) or {}
+        choice = payload.get("selected_option")
+        user_answer = payload.get("user_answer", choice)
+        item = (supabase_admin.table("daily_challenge_items").select("*")
+                .eq("id", item_id).maybe_single().execute()).data
+        if not item:
+            return jsonify({"error": "Item not found"}), 404
+        session = (supabase_admin.table("daily_challenge_sessions").select("*")
+                   .eq("id", item["session_id"]).eq("user_id", user_id)
+                   .maybe_single().execute()).data
+        if not session:
+            return jsonify({"error": "Item not found"}), 404
+        if item["source_type"] == "prepare_vocab" and choice not in ("A", "B", "C"):
+            return jsonify({"error": "Select A, B, or C"}), 400
+        if item["source_type"] != "prepare_vocab" and user_answer in (None, ""):
+            return jsonify({"error": "An answer is required"}), 400
+        if item["status"] == "answered":
+            if item["answer_payload"].get("user_answer", item["answer_payload"].get("selected_option")) != user_answer:
+                return jsonify({"error": "This item was already answered differently"}), 409
+            session = _complete_if_ready(session)
+            return jsonify(_response(session, last_answer={
+                "item_id": item_id, "selected_option": item["answer_payload"].get("selected_option"),
+                "user_answer": item["answer_payload"].get("user_answer"),
+                "is_correct": item["is_correct"],
+                "correct_option": item["presentation"].get("correct_option"),
+            }))
+        if session["status"] != "in_progress":
+            return jsonify({"error": "Today's challenge is closed"}), 409
+        if received_at >= datetime.fromisoformat(session["deadline_at"].replace("Z", "+00:00")):
+            (supabase_admin.table("daily_challenge_sessions")
+             .update({"status": "expired"}).eq("id", session["id"])
+             .eq("status", "in_progress").execute())
+            return jsonify({"error": "Today's challenge is closed"}), 409
+        current = next((row for row in _session_items(session["id"]) if row["status"] == "pending"), None)
+        if not current or current["id"] != item_id:
+            return jsonify({"error": "This is not the current item"}), 409
+        grading = {}
+        if item["source_type"] == "prepare_vocab":
+            correct = choice == item["presentation"]["correct_option"]
+            answer_payload = {"selected_option": choice}
+        elif item["source_type"] in ("exercise_bank", "lesson_practice"):
+            presentation = item["presentation"]
+            try:
+                grading = _grade_question(presentation["exercise"], presentation["question"], user_answer)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            if grading.get("requires_rewrite"):
+                return jsonify(_response(session, last_answer={
+                    "item_id": item_id, "requires_rewrite": True,
+                    "feedback_en": grading.get("feedback_en"),
+                    "feedback_th": grading.get("feedback_th"),
+                }))
+            correct = bool(grading.get("correct"))
+            answer_payload = {"user_answer": user_answer}
+        else:
+            return jsonify({"error": "Unsupported question type"}), 400
+        result = (supabase_admin.table("daily_challenge_items")
+                  .update({"status": "answered", "answer_payload": answer_payload,
+                           "is_correct": correct, "answered_at": received_at.isoformat()})
+                  .eq("id", item_id).eq("status", "pending").execute())
+        if not result.data:
+            saved = (supabase_admin.table("daily_challenge_items").select("*")
+                     .eq("id", item_id).single().execute()).data
+            if saved["status"] != "answered" or saved["answer_payload"] != answer_payload:
+                return jsonify({"error": "This item was already answered differently"}), 409
+            correct = saved["is_correct"]
+        session = _complete_if_ready(session)
+        return jsonify(_response(session, last_answer={
+            "item_id": item_id, "selected_option": choice if item["source_type"] == "prepare_vocab" else None,
+            "user_answer": user_answer if item["source_type"] != "prepare_vocab" else None,
+            "is_correct": correct,
+            "correct_option": item["presentation"].get("correct_option"),
+            "feedback_en": grading.get("feedback_en"), "feedback_th": grading.get("feedback_th"),
+            "review_answer": _review_answer(item["presentation"]["exercise"], item["presentation"]["question"])
+            if grading else None,
+        }))
+    except Exception as exc:
+        print(f"Daily Challenge answer failed: {exc}")
+        return jsonify({"error": "Could not save answer"}), 500
+
+
+def _pending_owned_item(item_id, user_id, received_at):
+    item = (supabase_admin.table("daily_challenge_items").select("*")
+            .eq("id", item_id).maybe_single().execute()).data
+    if not item:
+        return None, None, (jsonify({"error": "Item not found"}), 404)
+    session = (supabase_admin.table("daily_challenge_sessions").select("*")
+               .eq("id", item["session_id"]).eq("user_id", user_id)
+               .maybe_single().execute()).data
+    if not session:
+        return None, None, (jsonify({"error": "Item not found"}), 404)
+    if session["status"] != "in_progress" or received_at >= datetime.fromisoformat(
+            session["deadline_at"].replace("Z", "+00:00")):
+        return item, session, (jsonify({"error": "Today's challenge is closed"}), 409)
+    current = next((row for row in _session_items(session["id"]) if row["status"] == "pending"), None)
+    if not current or current["id"] != item_id:
+        return item, session, (jsonify({"error": "This is not the current item"}), 409)
+    return item, session, None
+
+
+@daily_challenge.post("/api/daily-challenge/items/<item_id>/speaking-evaluate")
+def evaluate_speaking_item(item_id):
+    received_at = datetime.now(timezone.utc)
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        item, session, error = _pending_owned_item(item_id, user_id, received_at)
+        if error:
+            return error
+        if item["source_type"] != "speaking_coach":
+            return jsonify({"error": "This is not a speaking question"}), 400
+        audio = request.files.get("audio")
+        if not audio:
+            return jsonify({"error": "Audio recording is required"}), 400
+        audio_bytes = audio.read(MAX_AUDIO_BYTES + 1)
+        if not audio_bytes:
+            return jsonify({"error": "Audio recording is empty"}), 400
+        if len(audio_bytes) > MAX_AUDIO_BYTES:
+            return jsonify({"error": "Audio recording exceeds 10 MB"}), 413
+        mime = (audio.mimetype or "").lower().split(";", 1)[0]
+        provider_mime = ALLOWED_AUDIO_MIME_TYPES.get(mime)
+        if not provider_mime and _looks_like_wav(audio_bytes):
+            provider_mime = "audio/wav"
+        if not provider_mime:
+            return jsonify({"error": "Unsupported audio format"}), 415
+        reservation = _reserve_speaking_coach_usage(user_id)
+        if not reservation["allowed"]:
+            return _speaking_coach_limit_response(reservation)
+        presentation = item["presentation"]
+        result = evaluate_speaking_attempt(
+            audio_bytes=audio_bytes, audio_mime_type=provider_mime,
+            practice_type=presentation["practice_type"], focus=presentation["focus"],
+            focus_items=presentation["focus_items"], prompt_en=presentation["prompt_en"],
+            prompt_th=presentation["prompt_th"], target_answers=presentation["target_answers"],
+            examples=presentation["examples"], instructional_attempt_number=1,
+        )
+        evaluation = result.evaluation.model_dump(mode="json")
+        if evaluation["status"] == "unclear_audio":
+            return jsonify({"retry_recording": True, "evaluation": evaluation})
+        correct = evaluation["status"] == "pass"
+        saved = (supabase_admin.table("daily_challenge_items")
+                 .update({"status": "answered", "answer_payload": {"evaluation": evaluation},
+                          "is_correct": correct, "answered_at": received_at.isoformat()})
+                 .eq("id", item_id).eq("status", "pending").execute()).data
+        if not saved:
+            return jsonify({"error": "This item was already answered"}), 409
+        session = _complete_if_ready(session)
+        return jsonify(_response(session, last_answer={
+            "item_id": item_id, "is_correct": correct, "evaluation": evaluation,
+            "feedback_en": evaluation.get("feedback_en"), "feedback_th": evaluation.get("feedback_th"),
+            "review_answer": evaluation.get("corrected_answer"),
+        }))
+    except Exception as exc:
+        print(f"Daily Challenge speaking evaluation failed: {exc}")
+        return jsonify({"error": "Could not check your recording"}), 503
+
+
+@daily_challenge.post("/api/daily-challenge/items/<item_id>/replace-speaking")
+def replace_speaking_item(item_id):
+    received_at = datetime.now(timezone.utc)
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        item, session, error = _pending_owned_item(item_id, user_id, received_at)
+        if error:
+            return error
+        if item["source_type"] != "speaking_coach":
+            return jsonify({"error": "This is not a speaking question"}), 400
+        used = {(row["source_type"], row["source_key"]) for row in _session_items(session["id"])}
+        candidates = _select_questions(session["level"], user_id,
+                                       datetime.fromisoformat(session["challenge_date"]).date(), ITEM_COUNT)
+        replacement = next((row for row in candidates if ("prepare_vocab", row["source_key"]) not in used), None)
+        if not replacement:
+            return jsonify({"error": "No replacement question is available"}), 503
+        (supabase_admin.table("daily_challenge_items").update({
+            "source_type": "prepare_vocab", "source_key": replacement["source_key"],
+            "presentation": {"options_th": replacement["options_th"],
+                             "correct_option": replacement["correct_option"]},
+        }).eq("id", item_id).eq("status", "pending").execute())
+        return jsonify(_response(session))
+    except Exception as exc:
+        print(f"Daily Challenge speaking replacement failed: {exc}")
+        return jsonify({"error": "Could not replace speaking question"}), 503
+
+
+@daily_challenge.get("/api/daily-challenge/items/<item_id>/audio-url")
+def item_audio_url(item_id):
+    """Sign the current user's Prepare clip at playback time."""
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        item = (supabase_admin.table("daily_challenge_items")
+                .select("session_id,source_type,source_key")
+                .eq("id", item_id).maybe_single().execute()).data
+        if not item or item["source_type"] != "prepare_vocab":
+            return jsonify({"error": "Item not found"}), 404
+        session = (supabase_admin.table("daily_challenge_sessions")
+                   .select("id,status").eq("id", item["session_id"])
+                   .eq("user_id", user_id).maybe_single().execute()).data
+        if not session or session["status"] == "expired":
+            return jsonify({"error": "Item not found"}), 404
+        question = _question(item["source_key"])
+        if not question:
+            return jsonify({"error": "Audio not found"}), 404
+        vocab = (supabase_admin.table("prepare_vocab")
+                 .select("audio_lesson_external_id,audio_key")
+                 .eq("id", question["vocab_id"]).single().execute()).data
+        snippets = (supabase_admin.table("audio_snippets")
+                    .select("storage_path")
+                    .eq("lesson_external_id", vocab["audio_lesson_external_id"])
+                    .eq("audio_key", vocab["audio_key"])
+                    .limit(1).execute()).data or []
+        if not snippets or not snippets[0].get("storage_path"):
+            return jsonify({"error": "Audio not found"}), 404
+        signed = supabase_admin.storage.from_("lesson-audio").create_signed_url(
+            snippets[0]["storage_path"], 5 * 60)
+        url = signed.get("signedURL") or signed.get("signedUrl")
+        if not url:
+            return jsonify({"error": "Audio unavailable"}), 503
+        return jsonify({"url": url})
+    except Exception as exc:
+        print(f"Daily Challenge audio failed: {exc}")
+        return jsonify({"error": "Audio unavailable"}), 503
