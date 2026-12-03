@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import Blueprint, jsonify, request
 
 from app.supabase_client import create_auth_client, supabase_admin
+from app.config import Config
 from app.exercise_bank_v2 import _grade_question, _review_answer, _sanitize_content, _sanitize_example_content
 from app.speaking_coach import (
     ALLOWED_AUDIO_MIME_TYPES, MAX_AUDIO_BYTES, _looks_like_wav,
@@ -20,6 +21,8 @@ daily_challenge = Blueprint("daily_challenge", __name__)
 STAGES = ("Beginner", "Intermediate", "Advanced", "Expert")
 ITEM_COUNT = 5
 REPEAT_DAYS = 90
+PROMPT_IMAGE_RE = re.compile(r"\[img:([^\]]+)\](?:[ \t]*ALT-TEXT:[ \t]*([^\r\n]*))?", re.IGNORECASE)
+LESSON_IMAGE_MARKER = "/storage/v1/object/public/lesson-images/"
 
 
 def _user_id():
@@ -54,6 +57,12 @@ def _today_and_deadline(zone):
     return now.date(), deadline
 
 
+def _maybe_data(query):
+    """Supabase Python returns None when maybe_single finds no row."""
+    response = query.maybe_single().execute()
+    return response.data if response is not None else None
+
+
 def _session_items(session_id):
     result = (supabase_admin.table("daily_challenge_items")
               .select("id,position,source_type,source_key,presentation,status,shown_at,"
@@ -70,6 +79,65 @@ def _question(source_key):
     return result.data or {}
 
 
+def _lesson_image_url(value):
+    """Use the active storage project for legacy lesson-image public URLs."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    url = value.strip()
+    marker_index = url.lower().find(LESSON_IMAGE_MARKER)
+    if marker_index >= 0:
+        path = url[marker_index + len(LESSON_IMAGE_MARKER):]
+    elif url.lower().startswith("lesson-images/"):
+        path = url[len("lesson-images/"):]
+    elif url.startswith(("http://", "https://")):
+        return url
+    else:
+        path = url.lstrip("/")
+    path = path.split("?", 1)[0].split("#", 1)[0]
+    if path and not re.search(r"\.[a-z0-9]+$", path, re.IGNORECASE):
+        path += ".webp"
+    return f"{Config.SUPABASE_URL.rstrip('/')}{LESSON_IMAGE_MARKER}{path}" if path else None
+
+
+def _grammar_display(display):
+    """Resolve lesson prompt image markers, including saved sessions from before this fix."""
+    result = dict(display)
+    content = result.get("content")
+    if isinstance(content, dict) and content.get("image_url"):
+        result["content"] = {**content, "image_url": _lesson_image_url(content["image_url"])}
+    image_keys = []
+    alt_text_by_key = {}
+    for field in ("prompt", "prompt_th"):
+        prompt = result.get(field)
+        if not isinstance(prompt, str):
+            continue
+        for match in PROMPT_IMAGE_RE.finditer(prompt):
+            key = match.group(1).strip()
+            if key and key not in image_keys:
+                image_keys.append(key)
+            if key and match.group(2):
+                alt_text_by_key[key] = match.group(2).strip()
+        result[field] = PROMPT_IMAGE_RE.sub("", prompt).strip()
+
+    existing = [
+        {**image, "url": _lesson_image_url(image.get("url"))}
+        for image in result.get("prompt_images") or [] if isinstance(image, dict)
+    ]
+    if existing:
+        result["prompt_images"] = existing
+    known = {image.get("image_key") for image in existing if isinstance(image, dict)}
+    missing = [key for key in image_keys if key not in known]
+    if missing:
+        rows = (supabase_admin.table("lesson_images")
+                .select("image_key,url").in_("image_key", missing).execute()).data or []
+        urls = {row["image_key"]: row["url"] for row in rows if row.get("url")}
+        result["prompt_images"] = [*existing, *(
+            {"image_key": key, "url": _lesson_image_url(urls[key]), "alt_text": alt_text_by_key.get(key, "")}
+            for key in missing if key in urls
+        )]
+    return result
+
+
 def _current_item(session, items):
     item = next((row for row in items if row["status"] == "pending"), None)
     if item is None or session["status"] != "in_progress":
@@ -83,7 +151,7 @@ def _current_item(session, items):
             item["shown_at"] = shown_at
     if item["source_type"] in ("exercise_bank", "lesson_practice"):
         return {"id": item["id"], "position": item["position"], "type": "grammar",
-                **item["presentation"]["display"]}
+                **_grammar_display(item["presentation"]["display"])}
     if item["source_type"] == "speaking_coach":
         return {"id": item["id"], "position": item["position"], "type": "speaking",
                 **item["presentation"]["display"]}
@@ -258,7 +326,7 @@ def _grammar_candidates(level):
     lesson_images = {row["image_key"]: row["url"] for row in _rows("lesson_images", "id,image_key,url")}
     for start in range(0, len(lesson_ids), 100):
         for exercise in _rows("practice_exercises",
-                "id,lesson_id,kind,title,title_th,prompt_md,prompt_th,items",
+                "id,lesson_id,kind,title,title_th,prompt_md,prompt_th,prompt_blocks,items",
                 ids=lesson_ids[start:start + 100], key="lesson_id"):
             if exercise.get("kind") not in ("multiple_choice", "fill_blank", "sentence_transform", "open"):
                 continue
@@ -282,7 +350,7 @@ def _grammar_candidates(level):
                     image_url = lesson_images.get(entry["image_key"])
                     if not image_url:
                         continue
-                    content["image_url"] = image_url
+                    content["image_url"] = _lesson_image_url(image_url)
                 if exercise["kind"] == "multiple_choice":
                     if not content["options"] or not entry.get("answer"):
                         continue
@@ -292,13 +360,22 @@ def _grammar_candidates(level):
                 elif not entry.get("answer") and not entry.get("answers_v2"):
                     continue
                 normalized = {"exercise_type": exercise["kind"], "prompt": exercise.get("prompt_md") or exercise.get("title") or ""}
+                prompt_images = []
+                for block in exercise.get("prompt_blocks") or []:
+                    if not isinstance(block, dict) or block.get("type") != "image":
+                        continue
+                    key = block.get("image_key")
+                    if key and lesson_images.get(key):
+                        prompt_images.append({"image_key": key, "url": _lesson_image_url(lesson_images[key]),
+                                              "alt_text": block.get("alt_text") or ""})
                 candidates.append({
                     "source_type": "lesson_practice", "source_key": f'{exercise["id"]}:{index}',
                     "presentation": {
                         "exercise": normalized, "question": {"content": content},
                         "display": {"exercise_type": exercise["kind"], "display_type": exercise.get("title") or exercise["kind"],
                                     "display_type_th": exercise.get("title_th"), "prompt": normalized["prompt"],
-                                    "prompt_th": exercise.get("prompt_th"), "content": _sanitize_content(content),
+                                    "prompt_th": exercise.get("prompt_th"), "prompt_images": prompt_images,
+                                    "content": _sanitize_content(content),
                                     "content_th": {"text": entry.get("text_th") or ""},
                                     "example": example},
                     },
@@ -413,6 +490,29 @@ def _fill_items(session, user_id, today):
                 raise
 
 
+@daily_challenge.get("/api/daily-challenge/status")
+def challenge_status():
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        zone, _ = _zone(request.args.get("timezone"))
+        today, deadline = _today_and_deadline(zone)
+        session = _maybe_data(supabase_admin.table("daily_challenge_sessions")
+                              .select("status").eq("user_id", user_id)
+                              .eq("challenge_date", today.isoformat()))
+        return jsonify({
+            "challenge_date": today.isoformat(),
+            "status": (session or {}).get("status"),
+            "closed": datetime.now(timezone.utc) >= deadline,
+        })
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as exc:
+        print(f"Daily Challenge status failed: {exc}")
+        return jsonify({"error": "Could not load Daily Challenge status"}), 500
+
+
 @daily_challenge.post("/api/daily-challenge/start")
 def start_challenge():
     try:
@@ -422,10 +522,9 @@ def start_challenge():
         payload = request.get_json(silent=True) or {}
         zone, zone_name = _zone(payload.get("timezone"))
         today, deadline = _today_and_deadline(zone)
-        result = (supabase_admin.table("daily_challenge_sessions")
-                  .select("*").eq("user_id", user_id)
-                  .eq("challenge_date", today.isoformat()).maybe_single().execute())
-        session = result.data
+        session = _maybe_data(supabase_admin.table("daily_challenge_sessions")
+                              .select("*").eq("user_id", user_id)
+                              .eq("challenge_date", today.isoformat()))
         if session is None:
             if datetime.now(timezone.utc) >= deadline:
                 return jsonify({"error": "Today's challenge closed at 10 PM"}), 409
@@ -443,10 +542,9 @@ def start_challenge():
                 }).execute()).data[0]
             except Exception:
                 # The unique user/date constraint makes concurrent starts safe.
-                session = (supabase_admin.table("daily_challenge_sessions")
-                           .select("*").eq("user_id", user_id)
-                           .eq("challenge_date", today.isoformat())
-                           .maybe_single().execute()).data
+                session = _maybe_data(supabase_admin.table("daily_challenge_sessions")
+                                      .select("*").eq("user_id", user_id)
+                                      .eq("challenge_date", today.isoformat()))
                 if session is None:
                     raise
         if session["status"] == "in_progress":
@@ -479,13 +577,12 @@ def answer_item(item_id):
         payload = request.get_json(silent=True) or {}
         choice = payload.get("selected_option")
         user_answer = payload.get("user_answer", choice)
-        item = (supabase_admin.table("daily_challenge_items").select("*")
-                .eq("id", item_id).maybe_single().execute()).data
+        item = _maybe_data(supabase_admin.table("daily_challenge_items").select("*")
+                           .eq("id", item_id))
         if not item:
             return jsonify({"error": "Item not found"}), 404
-        session = (supabase_admin.table("daily_challenge_sessions").select("*")
-                   .eq("id", item["session_id"]).eq("user_id", user_id)
-                   .maybe_single().execute()).data
+        session = _maybe_data(supabase_admin.table("daily_challenge_sessions").select("*")
+                              .eq("id", item["session_id"]).eq("user_id", user_id))
         if not session:
             return jsonify({"error": "Item not found"}), 404
         if item["source_type"] == "prepare_vocab" and choice not in ("A", "B", "C"):
@@ -558,13 +655,12 @@ def answer_item(item_id):
 
 
 def _pending_owned_item(item_id, user_id, received_at):
-    item = (supabase_admin.table("daily_challenge_items").select("*")
-            .eq("id", item_id).maybe_single().execute()).data
+    item = _maybe_data(supabase_admin.table("daily_challenge_items").select("*")
+                       .eq("id", item_id))
     if not item:
         return None, None, (jsonify({"error": "Item not found"}), 404)
-    session = (supabase_admin.table("daily_challenge_sessions").select("*")
-               .eq("id", item["session_id"]).eq("user_id", user_id)
-               .maybe_single().execute()).data
+    session = _maybe_data(supabase_admin.table("daily_challenge_sessions").select("*")
+                          .eq("id", item["session_id"]).eq("user_id", user_id))
     if not session:
         return None, None, (jsonify({"error": "Item not found"}), 404)
     if session["status"] != "in_progress" or received_at >= datetime.fromisoformat(
@@ -670,14 +766,14 @@ def item_audio_url(item_id):
         user_id = _user_id()
         if not user_id:
             return jsonify({"error": "Authentication required"}), 401
-        item = (supabase_admin.table("daily_challenge_items")
-                .select("session_id,source_type,source_key")
-                .eq("id", item_id).maybe_single().execute()).data
+        item = _maybe_data(supabase_admin.table("daily_challenge_items")
+                           .select("session_id,source_type,source_key")
+                           .eq("id", item_id))
         if not item or item["source_type"] != "prepare_vocab":
             return jsonify({"error": "Item not found"}), 404
-        session = (supabase_admin.table("daily_challenge_sessions")
-                   .select("id,status").eq("id", item["session_id"])
-                   .eq("user_id", user_id).maybe_single().execute()).data
+        session = _maybe_data(supabase_admin.table("daily_challenge_sessions")
+                              .select("id,status").eq("id", item["session_id"])
+                              .eq("user_id", user_id))
         if not session or session["status"] == "expired":
             return jsonify({"error": "Item not found"}), 404
         question = _question(item["source_key"])

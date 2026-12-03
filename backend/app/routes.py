@@ -424,19 +424,74 @@ def _build_cached_daily_streak_status(user_id, local_today, timezone_name):
     cached_streak = max(int(user_row.get("daily_streak") or 0), 0)
     last_checkin_date = _parse_iso_date(user_row.get("last_checkin_date"))
     checked_in_today = last_checkin_date == local_today
+    streak_if_completed_today = (
+        cached_streak if checked_in_today
+        else cached_streak + 1 if last_checkin_date == local_today - timedelta(days=1) and cached_streak > 0
+        else 1
+    )
 
+    week_start = local_today - timedelta(days=local_today.weekday())
+    week_result = _execute_with_retry(
+        lambda: (
+            supabase_admin.table("daily_app_open_checkins")
+            .select("opened_on")
+            .eq("user_id", user_id)
+            .gte("opened_on", week_start.isoformat())
+            .lte("opened_on", local_today.isoformat())
+        ),
+        "daily streak week rows",
+    )
     return {
         "daily_streak": cached_streak if checked_in_today else 0,
+        "streak_if_completed_today": streak_if_completed_today,
         "checked_in_today": checked_in_today,
         "opened_on": local_today.isoformat(),
         "timezone": timezone_name,
         "last_checkin_date": last_checkin_date.isoformat() if last_checkin_date else None,
+        "week_completed_dates": [row["opened_on"] for row in week_result.data or []],
     }
 
 
 def _build_daily_streak_status(user_id, tzinfo, timezone_name):
     local_today = datetime.now(tzinfo).date()
     return _build_cached_daily_streak_status(user_id, local_today, timezone_name)
+
+
+def _load_streak_checkin_dates(user_id):
+    dates = []
+    page_size = 500
+    offset = 0
+    while True:
+        result = _execute_with_retry(
+            lambda: (
+                supabase_admin.table("daily_app_open_checkins")
+                .select("opened_on")
+                .eq("user_id", user_id)
+                .order("opened_on", desc=False)
+                .range(offset, offset + page_size - 1)
+            ),
+            "daily streak calendar rows",
+        )
+        rows = result.data or []
+        dates.extend(row["opened_on"] for row in rows if row.get("opened_on"))
+        if len(rows) < page_size:
+            break
+        offset += page_size
+    return sorted(set(dates))
+
+
+def _best_streak_from_dates(date_strings):
+    best = 0
+    current = 0
+    previous = None
+    for value in date_strings:
+        day = _parse_iso_date(value)
+        if day is None:
+            continue
+        current = current + 1 if previous and day == previous + timedelta(days=1) else 1
+        best = max(best, current)
+        previous = day
+    return best
 
 
 def _is_retryable_supabase_error(exc):
@@ -2686,6 +2741,8 @@ def record_daily_streak_check_in():
         tzinfo, timezone_name = _resolve_streak_timezone(payload)
         local_today = datetime.now(tzinfo).date()
         local_yesterday = local_today - timedelta(days=1)
+        # The lesson screen checks in when its Start Lesson button is pressed.
+        # Challenge completion uses the same idempotent check-in.
         user_row = _fetch_user_streak_cache(user_id)
         current_streak = max(int(user_row.get("daily_streak") or 0), 0)
         last_checkin_date = _parse_iso_date(user_row.get("last_checkin_date"))
@@ -2779,6 +2836,33 @@ def get_daily_streak():
             f"total_ms={_elapsed_ms(request_start)}: {e}",
             flush=True,
         )
+        return jsonify({"error": "Internal server error"}), 500
+
+
+@routes.route('/api/app/user/daily-streak/calendar', methods=['GET'])
+@handle_options
+def get_daily_streak_calendar():
+    try:
+        user_id, auth_error = _get_authenticated_user_id()
+        if auth_error:
+            return auth_error
+
+        tzinfo, timezone_name = _resolve_streak_timezone()
+        today = datetime.now(tzinfo).date()
+        status = _build_cached_daily_streak_status(user_id, today, timezone_name)
+        checked_dates = _load_streak_checkin_dates(user_id)
+        current_streak = (
+            status["daily_streak"] if status["checked_in_today"]
+            else max(0, status["streak_if_completed_today"] - 1)
+        )
+        return jsonify({
+            "today": today.isoformat(),
+            "current_streak": current_streak,
+            "best_streak": max(current_streak, _best_streak_from_dates(checked_dates)),
+            "checked_dates": checked_dates,
+        }), 200
+    except Exception as e:
+        print(f"Error fetching daily streak calendar: {e}", flush=True)
         return jsonify({"error": "Internal server error"}), 500
 
 

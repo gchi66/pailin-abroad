@@ -1,6 +1,9 @@
 from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 from importlib import import_module
+from datetime import date, datetime, timedelta, timezone
+
+from flask import Flask
 
 from app.daily_challenge import _level_stage, _pick_grammar, _pick_questions, _today_and_deadline, _topic_unlock_level
 
@@ -20,6 +23,57 @@ def test_deadline_is_ten_pm_local_time():
     local_deadline = deadline.astimezone(zone)
     assert local_deadline.date() == today
     assert (local_deadline.hour, local_deadline.minute) == (22, 0)
+
+
+def test_no_session_status_and_start_are_not_server_errors(monkeypatch):
+    deadline = datetime.now(timezone.utc) + timedelta(hours=1)
+    session = {"id": "new-session", "status": "in_progress", "deadline_at": deadline.isoformat()}
+
+    class Query:
+        def __init__(self, table):
+            self.table = table
+            self.inserted = False
+
+        def select(self, *args):
+            return self
+
+        def eq(self, *args):
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def single(self):
+            return self
+
+        def insert(self, *args):
+            self.inserted = True
+            return self
+
+        def execute(self):
+            if self.inserted:
+                return SimpleNamespace(data=[session])
+            if self.table == "users":
+                return SimpleNamespace(data={"current_level": 1})
+            return None
+
+    monkeypatch.setattr(challenge, "_user_id", lambda: "learner")
+    monkeypatch.setattr(challenge, "_today_and_deadline", lambda zone: (date(2026, 12, 4), deadline))
+    monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=Query))
+    monkeypatch.setattr(challenge, "_complete_if_ready", lambda value: value)
+    monkeypatch.setattr(challenge, "_fill_items", lambda *args: None)
+    monkeypatch.setattr(challenge, "_response", lambda value: {"status": value["status"]})
+    app = Flask(__name__)
+    app.register_blueprint(challenge.daily_challenge)
+    client = app.test_client()
+
+    status = client.get("/api/daily-challenge/status?timezone=Asia/Bangkok")
+    assert status.status_code == 200
+    assert status.json["status"] is None
+
+    started = client.post("/api/daily-challenge/start", json={"timezone": "Asia/Bangkok"})
+    assert started.status_code == 200
+    assert started.json["status"] == "in_progress"
 
 
 def test_recent_questions_are_avoided_then_oldest_reused():
@@ -46,6 +100,63 @@ def test_grammar_picker_mixes_formats_when_available():
     assert len({row["presentation"]["display"]["exercise_type"] for row in selected}) == 2
 
 
+def test_saved_grammar_prompt_resolves_lesson_image(monkeypatch):
+    class ImageQuery:
+        def select(self, *args):
+            return self
+
+        def in_(self, *args):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[{
+                "image_key": "4.3_practice", "url": "https://example.test/4.3_practice.webp",
+            }])
+
+    monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=lambda name: ImageQuery()))
+    display = challenge._grammar_display({
+        "prompt": "Look at the calendar.\n[img:4.3_practice] ALT-TEXT: Calendar with dates.",
+        "prompt_th": None,
+    })
+    assert display["prompt"] == "Look at the calendar."
+    assert display["prompt_images"] == [{
+        "image_key": "4.3_practice",
+        "url": "https://example.test/4.3_practice.webp",
+        "alt_text": "Calendar with dates.",
+    }]
+
+
+def test_legacy_lesson_image_url_uses_active_storage_project(monkeypatch):
+    monkeypatch.setattr(challenge.Config, "SUPABASE_URL", "https://active.example")
+    old_url = "https://old.example/storage/v1/object/public/lesson-images/4.3_practice.webp"
+    expected = "https://active.example/storage/v1/object/public/lesson-images/4.3_practice.webp"
+    assert challenge._lesson_image_url(old_url) == expected
+    display = challenge._grammar_display({"content": {"text": "May ____", "image_url": old_url}})
+    assert display["content"]["image_url"] == expected
+
+
+def test_new_lesson_practice_candidate_keeps_prompt_block_image(monkeypatch):
+    def rows(table, *args, **kwargs):
+        if table == "lessons":
+            return [{"id": "lesson", "level": 1}]
+        if table == "lesson_images":
+            return [{"image_key": "4.3_practice", "url": "https://example.test/calendar.webp"}]
+        if table == "practice_exercises":
+            return [{
+                "id": 51824, "lesson_id": "lesson", "kind": "fill_blank", "title": "PRACTICE DATES",
+                "prompt_md": "Look at the calendar. [img:4.3_practice]",
+                "prompt_blocks": [{"type": "image", "image_key": "4.3_practice", "alt_text": "Calendar"}],
+                "items": [{"number": 1, "text": "May ____", "answer": "8th"}],
+            }]
+        return []
+
+    monkeypatch.setattr(challenge, "_rows", rows)
+    candidate = challenge._grammar_candidates(1)[0]
+    assert candidate["presentation"]["display"]["prompt_images"] == [{
+        "image_key": "4.3_practice", "url": "https://example.test/calendar.webp", "alt_text": "Calendar",
+    }]
+
+
 def test_current_item_hides_the_snapshotted_correct_option(monkeypatch):
     class VocabQuery:
         def select(self, *args):
@@ -69,7 +180,7 @@ def test_current_item_hides_the_snapshotted_correct_option(monkeypatch):
     monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=lambda name: VocabQuery()))
     item = {
         "id": "item", "position": 1, "status": "pending", "shown_at": "2026-12-01T00:00:00Z",
-        "source_key": "source", "presentation": {
+        "source_type": "prepare_vocab", "source_key": "source", "presentation": {
             "options_th": [{"label": "A", "text": "ร้อน"}, {"label": "B", "text": "เป็นหวัด"}],
             "correct_option": "B",
         },
