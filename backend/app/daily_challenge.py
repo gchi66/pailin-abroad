@@ -138,6 +138,24 @@ def _grammar_display(display):
     return result
 
 
+def _grammar_item_display(item):
+    display = dict(item["presentation"]["display"])
+    content = dict(display.get("content") or {})
+    # Older session snapshots omitted the media key on audio-only lesson items.
+    if (item["source_type"] == "lesson_practice"
+            and display.get("exercise_type") == "fill_blank"
+            and not content.get("audio_key")
+            and not (content.get("text") or content.get("stem"))):
+        exercise_id, index = item["source_key"].rsplit(":", 1)
+        exercise = _maybe_data(supabase_admin.table("practice_exercises")
+                               .select("items").eq("id", exercise_id))
+        entries = (exercise or {}).get("items") or []
+        if index.isdigit() and int(index) < len(entries):
+            content["audio_key"] = entries[int(index)].get("audio_key")
+    display["content"] = content
+    return _grammar_display(display)
+
+
 def _current_item(session, items):
     item = next((row for row in items if row["status"] == "pending"), None)
     if item is None or session["status"] != "in_progress":
@@ -151,7 +169,7 @@ def _current_item(session, items):
             item["shown_at"] = shown_at
     if item["source_type"] in ("exercise_bank", "lesson_practice"):
         return {"id": item["id"], "position": item["position"], "type": "grammar",
-                **_grammar_display(item["presentation"]["display"])}
+                **_grammar_item_display(item)}
     if item["source_type"] == "speaking_coach":
         return {"id": item["id"], "position": item["position"], "type": "speaking",
                 **item["presentation"]["display"]}
@@ -280,7 +298,7 @@ def _topic_unlock_level(value):
 def _grammar_candidates(level):
     candidates = []
     topics = [row for row in _rows("exercise_bank_topics", "id,lesson_external_id,is_active")
-              if row.get("is_active") and _topic_unlock_level(row.get("lesson_external_id")) <= level]
+              if row.get("is_active") and max(1, level - 2) <= _topic_unlock_level(row.get("lesson_external_id")) <= level]
     topic_ids = [row["id"] for row in topics]
     for start in range(0, len(topic_ids), 100):
         exercises = [row for row in _rows("exercise_bank_exercises",
@@ -321,13 +339,15 @@ def _grammar_candidates(level):
                     },
                 })
     # Lesson Practice adds coverage where Exercise Bank topics are sparse.
-    lessons = [row for row in _rows("lessons", "id,level") if isinstance(row.get("level"), int) and row["level"] <= level]
+    lessons = [row for row in _rows("lessons", "id,level") if isinstance(row.get("level"), int) and max(1, level - 2) <= row["level"] <= level]
     lesson_ids = [row["id"] for row in lessons]
     lesson_images = {row["image_key"]: row["url"] for row in _rows("lesson_images", "id,image_key,url")}
     for start in range(0, len(lesson_ids), 100):
         for exercise in _rows("practice_exercises",
                 "id,lesson_id,kind,title,title_th,prompt_md,prompt_th,prompt_blocks,items",
                 ids=lesson_ids[start:start + 100], key="lesson_id"):
+            if re.search(r"\bquick\s+practice\b", exercise.get("title") or "", re.IGNORECASE):
+                continue
             if exercise.get("kind") not in ("multiple_choice", "fill_blank", "sentence_transform", "open"):
                 continue
             source_example = next((entry for entry in exercise.get("items") or []
@@ -344,7 +364,8 @@ def _grammar_candidates(level):
                 accepted = entry.get("answers_v2") or [entry.get("answer")]
                 accepted = [value for group in accepted for value in (group if isinstance(group, list) else [group]) if value]
                 content = {"text": entry.get("text") or "", "options": entry.get("options") or [],
-                           "blanks": entry.get("blanks") or [], "accepted_answers": accepted,
+                           "blanks": entry.get("blanks") or [], "audio_key": entry.get("audio_key"),
+                           "accepted_answers": accepted,
                            "review_answer": entry.get("display_answer") or entry.get("answer")}
                 if entry.get("image_key"):
                     image_url = lesson_images.get(entry["image_key"])
@@ -402,7 +423,7 @@ def _pick_grammar(pool, last_shown, seed, count):
 
 def _speaking_candidates(level):
     lessons = [row for row in _rows("lessons", "id,level")
-               if isinstance(row.get("level"), int) and 2 <= row["level"] <= level]
+               if isinstance(row.get("level"), int) and max(2, level - 2) <= row["level"] <= level]
     lesson_ids = [row["id"] for row in lessons]
     candidates = []
     for start in range(0, len(lesson_ids), 100):
@@ -761,31 +782,39 @@ def replace_speaking_item(item_id):
 
 @daily_challenge.get("/api/daily-challenge/items/<item_id>/audio-url")
 def item_audio_url(item_id):
-    """Sign the current user's Prepare clip at playback time."""
+    """Sign the current user's vocabulary or grammar clip at playback time."""
     try:
         user_id = _user_id()
         if not user_id:
             return jsonify({"error": "Authentication required"}), 401
         item = _maybe_data(supabase_admin.table("daily_challenge_items")
-                           .select("session_id,source_type,source_key")
+                           .select("session_id,source_type,source_key,presentation")
                            .eq("id", item_id))
-        if not item or item["source_type"] != "prepare_vocab":
+        if not item or item["source_type"] not in ("prepare_vocab", "lesson_practice", "exercise_bank"):
             return jsonify({"error": "Item not found"}), 404
         session = _maybe_data(supabase_admin.table("daily_challenge_sessions")
                               .select("id,status").eq("id", item["session_id"])
                               .eq("user_id", user_id))
         if not session or session["status"] == "expired":
             return jsonify({"error": "Item not found"}), 404
-        question = _question(item["source_key"])
-        if not question:
-            return jsonify({"error": "Audio not found"}), 404
-        vocab = (supabase_admin.table("prepare_vocab")
-                 .select("audio_lesson_external_id,audio_key")
-                 .eq("id", question["vocab_id"]).single().execute()).data
+        if item["source_type"] == "prepare_vocab":
+            question = _question(item["source_key"])
+            if not question:
+                return jsonify({"error": "Audio not found"}), 404
+            vocab = (supabase_admin.table("prepare_vocab")
+                     .select("audio_lesson_external_id,audio_key")
+                     .eq("id", question["vocab_id"]).single().execute()).data
+            lesson_external_id, audio_key = vocab["audio_lesson_external_id"], vocab["audio_key"]
+        else:
+            content = _grammar_item_display(item).get("content") or {}
+            audio_key = content.get("audio_key")
+            if not audio_key:
+                return jsonify({"error": "Audio not found"}), 404
+            lesson_external_id = audio_key.split("_", 1)[0]
         snippets = (supabase_admin.table("audio_snippets")
                     .select("storage_path")
-                    .eq("lesson_external_id", vocab["audio_lesson_external_id"])
-                    .eq("audio_key", vocab["audio_key"])
+                    .eq("lesson_external_id", lesson_external_id)
+                    .eq("audio_key", audio_key)
                     .limit(1).execute()).data or []
         if not snippets or not snippets[0].get("storage_path"):
             return jsonify({"error": "Audio not found"}), 404

@@ -204,3 +204,114 @@ def test_speaking_item_only_exposes_display_fields():
     assert response["prompt_en"] == "How are you?"
     assert "target_answers" not in response
     assert "focus" not in response
+
+
+def test_grammar_level_window_and_quick_practice_exclusion(monkeypatch):
+    data = {
+        "lessons": [{"id": str(level), "level": level} for level in range(1, 7)],
+        "exercise_bank_topics": [{"id": str(level), "lesson_external_id": f"{level}.1", "is_active": True} for level in range(1, 7)],
+        "exercise_bank_exercises": [{"id": str(level), "topic_id": str(level), "exercise_type": "multiple_choice", "display_type": "Choose", "prompt": "Choose", "is_active": True} for level in range(1, 7)],
+        "exercise_bank_questions": [{"id": str(level), "exercise_id": str(level), "practice_order": 1, "is_active": True, "content": {"options": [{"label": "A", "text": "Yes"}]}} for level in range(1, 7)],
+        "practice_exercises": [{"id": level, "lesson_id": str(level), "kind": "fill_blank", "title": "PRACTICE", "items": [{"text": "___", "answer": "yes"}]} for level in range(1, 7)] + [
+            {"id": 99, "lesson_id": "4", "kind": "fill_blank", "title": "QUICK PRACTICE 2", "items": [{"text": "___", "answer": "yes"}]}],
+    }
+
+    def rows(table, *args, ids=None, key=None, **kwargs):
+        return [row for row in data.get(table, []) if ids is None or row.get(key) in ids]
+
+    monkeypatch.setattr(challenge, "_rows", rows)
+    for level in (1, 2, 5, 6):
+        candidates = challenge._grammar_candidates(level)
+        expected = {str(value) for value in range(max(1, level - 2), level + 1)}
+        assert {row["source_key"] for row in candidates if row["source_type"] == "exercise_bank"} == expected
+        assert {row["source_key"].split(":")[0] for row in candidates if row["source_type"] == "lesson_practice"} == expected
+
+
+def test_speaking_uses_current_and_previous_two_levels(monkeypatch):
+    data = {
+        "lessons": [{"id": str(level), "level": level} for level in range(1, 7)],
+        "speaking_coach_practice_sets": [{"id": str(level), "lesson_id": str(level), "practice_type": "open", "is_active": True} for level in range(1, 7)],
+        "speaking_coach_questions": [{"id": str(level), "practice_set_id": str(level), "prompt_en": "Hello?", "is_active": True} for level in range(1, 7)],
+    }
+
+    def rows(table, *args, ids=None, key=None, **kwargs):
+        return [row for row in data.get(table, []) if ids is None or row.get(key) in ids]
+
+    monkeypatch.setattr(challenge, "_rows", rows)
+    for level in (1, 2, 5, 6):
+        assert {row["source_key"] for row in challenge._speaking_candidates(level)} == {
+            str(value) for value in range(max(2, level - 2), level + 1)}
+
+
+def test_audio_only_lesson_keeps_audio_and_blank_without_leaking_answer(monkeypatch):
+    def rows(table, *args, **kwargs):
+        return {
+            "lessons": [{"id": "lesson", "level": 1}],
+            "practice_exercises": [{"id": 50720, "lesson_id": "lesson", "kind": "fill_blank", "title": "PRACTICE NUMBERS",
+                "prompt_md": "Listen and type the age you hear as a number, like 25.",
+                "items": [{"number": "1", "text": "", "audio_key": "1.7_practice_03", "blanks": [{"id": "b1", "min_len": 5}], "answers_v2": [["38"]], "answer": "38"}]}],
+        }.get(table, [])
+
+    monkeypatch.setattr(challenge, "_rows", rows)
+    display = challenge._grammar_candidates(2)[0]["presentation"]["display"]
+    assert display["content"]["audio_key"] == "1.7_practice_03"
+    assert display["content"]["blanks"] == [{"id": "b1", "min_len": 5}]
+    assert "accepted_answers" not in display["content"]
+    assert "38" not in str(display)
+
+
+def test_grammar_audio_endpoint_signs_owned_session_clip(monkeypatch):
+    queries = []
+
+    class Query:
+        def __init__(self, table):
+            self.table = table
+            self.filters = []
+
+        def select(self, *args): return self
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+        def maybe_single(self): return self
+        def limit(self, *args): return self
+        def execute(self):
+            queries.append((self.table, self.filters))
+            return SimpleNamespace(data={
+                "daily_challenge_items": {"session_id": "session", "source_type": "lesson_practice", "source_key": "50720:0", "presentation": {"display": {"exercise_type": "fill_blank", "content": {"audio_key": "1.7_practice_03"}}}},
+                "daily_challenge_sessions": {"id": "session", "status": "in_progress"},
+                "audio_snippets": [{"storage_path": "1.7/age.mp3"}],
+            }[self.table])
+
+    class Storage:
+        def from_(self, bucket):
+            assert bucket == "lesson-audio"
+            return self
+        def create_signed_url(self, path, ttl):
+            assert (path, ttl) == ("1.7/age.mp3", 300)
+            return {"signedURL": "https://example.test/signed-age.mp3"}
+
+    monkeypatch.setattr(challenge, "_user_id", lambda: "learner")
+    monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=Query, storage=Storage()))
+    app = Flask(__name__)
+    app.register_blueprint(challenge.daily_challenge)
+    response = app.test_client().get("/api/daily-challenge/items/item/audio-url")
+    assert response.status_code == 200
+    assert response.json == {"url": "https://example.test/signed-age.mp3"}
+    assert ("daily_challenge_sessions", [("id", "session"), ("user_id", "learner")]) in queries
+    assert ("audio_snippets", [("lesson_external_id", "1.7"), ("audio_key", "1.7_practice_03")]) in queries
+
+
+def test_saved_audio_only_snapshot_recovers_missing_key(monkeypatch):
+    class Query:
+        def select(self, *args): return self
+        def eq(self, *args): return self
+        def maybe_single(self): return self
+        def execute(self):
+            return SimpleNamespace(data={"items": [{"text": "", "audio_key": "1.7_practice_03", "answer": "38"}]})
+
+    monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=lambda name: Query()))
+    item = {"source_type": "lesson_practice", "source_key": "50720:0", "presentation": {"display": {"exercise_type": "fill_blank", "content": {"text": "", "blanks": [{"id": "b1"}]}}}}
+    display = challenge._grammar_item_display(item)
+    assert display["content"]["audio_key"] == "1.7_practice_03"
+    assert "38" not in str(display)
+    assert "audio_key" not in item["presentation"]["display"]["content"]
