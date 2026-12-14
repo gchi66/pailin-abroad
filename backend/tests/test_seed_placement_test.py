@@ -28,3 +28,10 @@ def test_validation_rejects_incomplete_score_coverage():
     errors = validate_placement_test(conversations)
 
     assert any("cover every score" in error for error in errors)
+
+
+def test_validation_rejects_placement_above_level_nine():
+    conversations = load_placement_test(DATA_PATH)
+    conversations[-1]["scoring_rules"][-1]["level"] = 13
+    errors = validate_placement_test(conversations)
+    assert any("not a valid placement level" in error for error in errors)

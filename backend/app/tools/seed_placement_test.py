@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 DEFAULT_DATA_PATH = Path(__file__).resolve().parents[2] / "data" / "placement-test.json"
-VALID_LEVELS = {1, 2, 5, 9, 13}
+VALID_LEVELS = {1, 2, 5, 9}
 
 
 def load_placement_test(path):
