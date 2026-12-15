@@ -1,6 +1,8 @@
 """Five resumable vocabulary, grammar, and speaking questions."""
 
 from datetime import datetime, time, timedelta, timezone
+from collections import Counter
+import json
 import random
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -11,8 +13,8 @@ from app.supabase_client import create_auth_client, supabase_admin
 from app.config import Config
 from app.exercise_bank_v2 import _grade_question, _review_answer, _sanitize_content, _sanitize_example_content
 from app.speaking_coach import (
-    ALLOWED_AUDIO_MIME_TYPES, MAX_AUDIO_BYTES, _looks_like_wav,
-    _prompt_audio_url, _reserve_speaking_coach_usage, _speaking_coach_limit_response,
+    ALLOWED_AUDIO_MIME_TYPES, MAX_AUDIO_BYTES, UNCLEAR_AUDIO_RETRY_LIMIT, _looks_like_wav,
+    _prompt_audio_url, _reserve_speaking_coach_usage, _speaking_coach_limit_response, _is_admin_user,
 )
 from app.speaking_coach_evaluator import evaluate_speaking_attempt
 
@@ -140,6 +142,10 @@ def _grammar_display(display):
 
 def _grammar_item_display(item):
     display = dict(item["presentation"]["display"])
+    # Older lesson snapshots used a generic title even for judgment questions.
+    private_content = item["presentation"].get("question", {}).get("content") or {}
+    if display.get("exercise_type") == "sentence_transform" and isinstance(private_content.get("is_correct"), bool):
+        display["display_type"] = "CORRECT OR INCORRECT"
     content = dict(display.get("content") or {})
     # Older session snapshots omitted the media key on audio-only lesson items.
     if (item["source_type"] == "lesson_practice"
@@ -171,8 +177,13 @@ def _current_item(session, items):
         return {"id": item["id"], "position": item["position"], "type": "grammar",
                 **_grammar_item_display(item)}
     if item["source_type"] == "speaking_coach":
+        state = item.get("answer_payload") or {}
         return {"id": item["id"], "position": item["position"], "type": "speaking",
-                **item["presentation"]["display"]}
+                **item["presentation"]["display"],
+                "instructional_attempt_number": state.get("instructional_attempt_number", 1),
+                "unclear_audio_count": state.get("unclear_audio_count", 0),
+                "last_evaluation": state.get("last_evaluation"),
+                "previous_evaluation": {key: value for key, value in (state.get("previous_evaluation") or {}).items() if not key.startswith("_")} or None}
     question = _question(item["source_key"])
     if not question or not question.get("is_active"):
         raise ValueError("A challenge question is no longer available")
@@ -295,6 +306,25 @@ def _topic_unlock_level(value):
     return max(levels) if levels else 99
 
 
+def _judgment_has_context(exercise_type, content, example):
+    if exercise_type != "sentence_transform" or not isinstance(content.get("is_correct"), bool):
+        return False
+    if not isinstance(example, dict) or not (example.get("text") or example.get("stem")):
+        return False
+    if not isinstance(example.get("example_is_correct"), bool):
+        return False
+    if not example["example_is_correct"] and not example.get("example_answer"):
+        return False
+    return content["is_correct"] or bool(content.get("accepted_answers") or content.get("review_answer") or content.get("answer"))
+
+
+def _allowed_grammar(presentation):
+    kind = presentation.get("display", {}).get("exercise_type")
+    return kind == "multiple_choice" or _judgment_has_context(
+        kind, presentation.get("question", {}).get("content") or {},
+        presentation.get("display", {}).get("example"))
+
+
 def _grammar_candidates(level):
     candidates = []
     topics = [row for row in _rows("exercise_bank_topics", "id,lesson_external_id,is_active")
@@ -303,7 +333,8 @@ def _grammar_candidates(level):
     for start in range(0, len(topic_ids), 100):
         exercises = [row for row in _rows("exercise_bank_exercises",
                      "id,topic_id,exercise_type,display_type,display_type_th,prompt,prompt_th,is_active",
-                     ids=topic_ids[start:start + 100], key="topic_id") if row.get("is_active")]
+                     ids=topic_ids[start:start + 100], key="topic_id")
+                     if row.get("is_active") and row.get("exercise_type") in ("multiple_choice", "sentence_transform")]
         for offset in range(0, len(exercises), 100):
             group = exercises[offset:offset + 100]
             by_id = {row["id"]: row for row in group}
@@ -321,7 +352,11 @@ def _grammar_candidates(level):
                 content = question.get("content") or {}
                 if not isinstance(content, dict):
                     continue
-                if exercise["exercise_type"] == "multiple_choice" and not content.get("options"):
+                kind = exercise["exercise_type"]
+                example = examples.get(exercise["id"])
+                if kind == "multiple_choice" and (not content.get("options") or not content.get("correct_option")):
+                    continue
+                if kind != "multiple_choice" and not _judgment_has_context(kind, content, example):
                     continue
                 candidates.append({
                     "source_type": "exercise_bank", "source_key": str(question["id"]),
@@ -329,12 +364,12 @@ def _grammar_candidates(level):
                         "exercise": exercise, "question": question,
                         "display": {
                             "exercise_type": exercise["exercise_type"],
-                            "display_type": exercise["display_type"],
+                            "display_type": "CORRECT OR INCORRECT" if kind == "sentence_transform" else exercise["display_type"],
                             "display_type_th": exercise.get("display_type_th"),
                             "prompt": exercise["prompt"], "prompt_th": exercise.get("prompt_th"),
                             "content": _sanitize_content(content),
                             "content_th": _sanitize_content(question.get("content_th") or {}),
-                            "example": examples.get(exercise["id"]),
+                            "example": example,
                         },
                     },
                 })
@@ -348,13 +383,14 @@ def _grammar_candidates(level):
                 ids=lesson_ids[start:start + 100], key="lesson_id"):
             if re.search(r"\bquick\s+practice\b", exercise.get("title") or "", re.IGNORECASE):
                 continue
-            if exercise.get("kind") not in ("multiple_choice", "fill_blank", "sentence_transform", "open"):
+            if exercise.get("kind") not in ("multiple_choice", "sentence_transform"):
                 continue
             source_example = next((entry for entry in exercise.get("items") or []
                                    if isinstance(entry, dict) and str(entry.get("number", "")).lower() == "example"), None)
             example = ({"text": source_example.get("text") or "",
                         "example_answer": source_example.get("display_answer") or source_example.get("answer") or "",
-                        "example_is_correct": str(source_example.get("correct", "")).lower() == "yes"}
+                        "example_is_correct": (str(source_example.get("correct", "")).lower() == "yes")
+                        if str(source_example.get("correct", "")).lower() in ("yes", "no") else None}
                        if source_example else None)
             for index, entry in enumerate(exercise.get("items") or []):
                 if not isinstance(entry, dict) or str(entry.get("number", "")).lower() == "example":
@@ -376,10 +412,13 @@ def _grammar_candidates(level):
                     if not content["options"] or not entry.get("answer"):
                         continue
                     content["correct_option"] = entry.get("answer")
-                elif exercise["kind"] == "sentence_transform" and str(entry.get("correct", "")).lower() in ("yes", "no"):
-                    content["is_correct"] = str(entry["correct"]).lower() == "yes"
-                elif not entry.get("answer") and not entry.get("answers_v2"):
-                    continue
+                else:
+                    judgment = str(entry.get("correct", "")).lower()
+                    if judgment not in ("yes", "no"):
+                        continue
+                    content["is_correct"] = judgment == "yes"
+                    if not _judgment_has_context(exercise["kind"], content, example):
+                        continue
                 normalized = {"exercise_type": exercise["kind"], "prompt": exercise.get("prompt_md") or exercise.get("title") or ""}
                 prompt_images = []
                 for block in exercise.get("prompt_blocks") or []:
@@ -393,7 +432,7 @@ def _grammar_candidates(level):
                     "source_type": "lesson_practice", "source_key": f'{exercise["id"]}:{index}',
                     "presentation": {
                         "exercise": normalized, "question": {"content": content},
-                        "display": {"exercise_type": exercise["kind"], "display_type": exercise.get("title") or exercise["kind"],
+                        "display": {"exercise_type": exercise["kind"], "display_type": "CORRECT OR INCORRECT" if exercise["kind"] == "sentence_transform" else exercise.get("title") or exercise["kind"],
                                     "display_type_th": exercise.get("title_th"), "prompt": normalized["prompt"],
                                     "prompt_th": exercise.get("prompt_th"), "prompt_images": prompt_images,
                                     "content": _sanitize_content(content),
@@ -405,20 +444,26 @@ def _grammar_candidates(level):
 
 
 def _pick_grammar(pool, last_shown, seed, count):
-    by_type = {}
-    for row in pool:
-        kind = row["presentation"]["display"]["exercise_type"]
-        by_type.setdefault(kind, []).append(row)
-    kinds = list(by_type)
-    random.Random(seed).shuffle(kinds)
-    selected = []
-    for kind in kinds[:count]:
-        selected.extend(_pick_questions(by_type[kind], last_shown, f"{seed}:{kind}", 1))
-    if len(selected) < count:
-        used = {(row["source_type"], row["source_key"]) for row in selected}
-        remaining = [row for row in pool if (row["source_type"], row["source_key"]) not in used]
-        selected.extend(_pick_questions(remaining, last_shown, f"{seed}:rest", count - len(selected)))
-    return selected
+    eligible = [row for row in pool if _allowed_grammar(row["presentation"])]
+    return _pick_questions(eligible, last_shown, seed, count)
+
+
+def _speaking_presentation(practice, question):
+    return {
+        "practice_type": practice["practice_type"],
+        "focus": question.get("focus") or practice.get("focus") or "",
+        "focus_items": question.get("focus_items") or [],
+        "prompt_en": question.get("prompt_en"), "prompt_th": question.get("prompt_th"),
+        "target_answers": question.get("target_answers") or [],
+        "examples": question.get("examples") or [],
+        "display": {
+            "practice_type": practice["practice_type"],
+            "prompt_en": question.get("prompt_en"), "prompt_th": question.get("prompt_th"),
+            "tip_en": practice.get("tip_en"), "tip_th": practice.get("tip_th"),
+            "examples": question.get("examples") or [],
+            "prompt_audio_url": _prompt_audio_url(question.get("prompt_audio_key")),
+        },
+    }
 
 
 def _speaking_candidates(level):
@@ -442,31 +487,57 @@ def _speaking_candidates(level):
                 practice = by_id[question["practice_set_id"]]
                 candidates.append({
                     "source_type": "speaking_coach", "source_key": str(question["id"]),
-                    "presentation": {
-                        "practice_type": practice["practice_type"],
-                        "focus": question.get("focus") or practice.get("focus") or "",
-                        "focus_items": question.get("focus_items") or [],
-                        "prompt_en": question.get("prompt_en"), "prompt_th": question.get("prompt_th"),
-                        "target_answers": question.get("target_answers") or [],
-                        "examples": question.get("examples") or [],
-                        "display": {
-                            "practice_type": practice["practice_type"],
-                            "prompt_en": question.get("prompt_en"), "prompt_th": question.get("prompt_th"),
-                            "tip_en": practice.get("tip_en"), "tip_th": practice.get("tip_th"),
-                            "examples": question.get("examples") or [],
-                            "prompt_audio_url": _prompt_audio_url(question.get("prompt_audio_key")),
-                        },
-                    },
+                    "presentation": _speaking_presentation(practice, question),
                 })
     return candidates
 
 
+def _item_kind(row):
+    source = row.get("source_type", "prepare_vocab")
+    return "grammar" if source in ("exercise_bank", "lesson_practice") else source
+
+
+def _plan_item_changes(existing, selected):
+    """Refresh only unseen slots; never change a displayed question's grading."""
+    protected = [row for row in existing if row["status"] != "pending" or row.get("shown_at")]
+    remaining = Counter(_item_kind(row) for row in selected)
+    remaining.subtract(_item_kind(row) for row in protected)
+    used = {(row["source_type"], row["source_key"]) for row in protected}
+    replace = []
+    for row in existing:
+        if row in protected:
+            continue
+        kind = _item_kind(row)
+        key = (row["source_type"], row["source_key"])
+        valid = kind != "grammar" or _allowed_grammar(row["presentation"])
+        if valid and remaining[kind] > 0 and key not in used:
+            remaining[kind] -= 1
+            used.add(key)
+        else:
+            replace.append((row["position"], row))
+    occupied = {row["position"] for row in existing}
+    slots = replace + [(position, None) for position in range(1, ITEM_COUNT + 1) if position not in occupied]
+    # When most of an old vocabulary-only session has already been shown,
+    # use its remaining space for grammar/speaking before more vocabulary.
+    candidates = sorted(selected, key=lambda row: _item_kind(row) == "prepare_vocab") if protected else selected
+    changes = []
+    for position, old in slots:
+        question = next((row for row in candidates if remaining[_item_kind(row)] > 0
+                         and (row.get("source_type", "prepare_vocab"), row["source_key"]) not in used), None)
+        if question is None:
+            raise ValueError("Could not complete this challenge's question set")
+        remaining[_item_kind(question)] -= 1
+        used.add((question.get("source_type", "prepare_vocab"), question["source_key"]))
+        changes.append((position, old, question))
+    return changes
+
+
 def _fill_items(session, user_id, today):
     existing = _session_items(session["id"])
-    if len(existing) >= ITEM_COUNT:
+    if len(existing) >= ITEM_COUNT and not any(row["status"] == "pending" and not row.get("shown_at") for row in existing):
         return
     level = session["level"]
-    grammar_count = 0 if level == 1 else 1 if level <= 4 else 2 if level <= 8 else 3
+    grammar_count = 2 if level == 1 else 1 if level <= 4 else 2 if level <= 8 else 3
     speaking = []
     if level > 1:
         pool = _speaking_candidates(level)
@@ -481,27 +552,25 @@ def _fill_items(session, user_id, today):
         last_shown = {**_recently_shown(user_id, today, "exercise_bank"),
                       **_recently_shown(user_id, today, "lesson_practice")}
         grammar = _pick_grammar(pool, last_shown, f"{user_id}:{today.isoformat()}:grammar", grammar_count)
+        if len(grammar) < grammar_count:
+            print(f"Daily Challenge level {level}: only {len(grammar)}/{grammar_count} eligible grammar items")
     vocabulary = _select_questions(level, user_id, today, ITEM_COUNT - len(grammar) - len(speaking))
     selected = vocabulary + grammar + speaking
     random.Random(f"{user_id}:{today.isoformat()}:order").shuffle(selected)
-    occupied = {row["position"] for row in existing}
-    used = {(row["source_type"], row["source_key"]) for row in existing}
-    candidates = [row for row in selected if (row.get("source_type", "prepare_vocab"), row["source_key"]) not in used]
-    if len(candidates) < ITEM_COUNT - len(occupied):
-        raise ValueError("Could not complete this challenge's question set")
-    rows = [{
-        "session_id": session["id"],
-        "position": position,
-        "source_type": question.get("source_type", "prepare_vocab"),
-        "source_key": question["source_key"],
-        # Server-only table: snapshot the key so a later Sheet reimport cannot
-        # change grading for a question already presented today.
-        "presentation": question.get("presentation") or {
-            "options_th": question["options_th"], "correct_option": question["correct_option"]},
-    } for position, question in zip(
-        [position for position in range(1, ITEM_COUNT + 1) if position not in occupied],
-        candidates,
-    )]
+    rows = []
+    for position, old, question in _plan_item_changes(existing, selected):
+        snapshot = {
+            "source_type": question.get("source_type", "prepare_vocab"),
+            "source_key": question["source_key"],
+            "presentation": question.get("presentation") or {
+                "options_th": question["options_th"], "correct_option": question["correct_option"]},
+        }
+        if old:
+            # A concurrent request may have displayed or answered this slot.
+            (supabase_admin.table("daily_challenge_items").update(snapshot)
+             .eq("id", old["id"]).eq("status", "pending").is_("shown_at", "null").execute())
+        else:
+            rows.append({"session_id": session["id"], "position": position, **snapshot})
     if rows:
         try:
             supabase_admin.table("daily_challenge_items").insert(rows).execute()
@@ -693,6 +762,134 @@ def _pending_owned_item(item_id, user_id, received_at):
     return item, session, None
 
 
+def _evaluate_challenge_recording(user_id, presentation, attempt=1, previous=None):
+    audio = request.files.get("audio")
+    if not audio:
+        return None, (jsonify({"error": "Audio recording is required"}), 400), None
+    audio_bytes = audio.read(MAX_AUDIO_BYTES + 1)
+    if not audio_bytes:
+        return None, (jsonify({"error": "Audio recording is empty"}), 400), None
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        return None, (jsonify({"error": "Audio recording exceeds 10 MB"}), 413), None
+    mime = (audio.mimetype or "").lower().split(";", 1)[0]
+    provider_mime = ALLOWED_AUDIO_MIME_TYPES.get(mime)
+    if not provider_mime and _looks_like_wav(audio_bytes):
+        provider_mime = "audio/wav"
+    if not provider_mime:
+        return None, (jsonify({"error": "Unsupported audio format"}), 415), None
+    reservation = _reserve_speaking_coach_usage(user_id)
+    if not reservation["allowed"]:
+        return None, _speaking_coach_limit_response(reservation), None
+    result = evaluate_speaking_attempt(
+        audio_bytes=audio_bytes, audio_mime_type=provider_mime,
+        practice_type=presentation["practice_type"], focus=presentation["focus"],
+        focus_items=presentation["focus_items"], prompt_en=presentation["prompt_en"],
+        prompt_th=presentation["prompt_th"], target_answers=presentation["target_answers"],
+        examples=presentation["examples"], instructional_attempt_number=attempt, previous_evaluation=previous,
+    )
+    evaluation = result.evaluation.model_dump(mode="json")
+    metadata = getattr(result, "provider_metadata", {}) or {}
+    return evaluation, None, metadata.get("policy")
+
+
+def _speaking_retry_state(evaluation, attempt, unclear_count, previous=None, policy=None):
+    unclear = evaluation["status"] == "unclear_audio"
+    next_count = unclear_count + 1 if unclear else 0
+    retry = unclear or (evaluation["status"] == "retry" and attempt < 2)
+    next_attempt = 2 if evaluation["status"] == "retry" else attempt
+    previous = previous if unclear else ({**evaluation, "_provider_policy": policy} if policy is not None else evaluation)
+    return retry, {"instructional_attempt_number": next_attempt, "last_evaluation": evaluation,
+                   "previous_evaluation": previous, "unclear_audio_count": next_count}, {
+        "retry_recording": True, "evaluation": evaluation, "instructional_attempt_number": next_attempt,
+        "previous_evaluation": previous,
+        "unclear_audio_count": next_count,
+        "retry_allowed": not unclear or next_count < UNCLEAR_AUDIO_RETRY_LIMIT,
+        "unclear_audio_limit_reached": unclear and next_count >= UNCLEAR_AUDIO_RETRY_LIMIT,
+    }
+
+
+def _preview_speaking_source(question_id=None, practice_type=None):
+    if question_id:
+        question = _maybe_data(supabase_admin.table("speaking_coach_questions").select("*").eq("id", question_id))
+        if not question or not question.get("is_active"):
+            return None
+        practice = _maybe_data(supabase_admin.table("speaking_coach_practice_sets").select("*").eq("id", question["practice_set_id"]))
+    else:
+        practices = (supabase_admin.table("speaking_coach_practice_sets").select("*")
+                     .eq("practice_type", practice_type).eq("is_active", True).order("id").limit(100).execute()).data or []
+        if not practices:
+            return None
+        questions = (supabase_admin.table("speaking_coach_questions").select("*")
+                     .in_("practice_set_id", [row["id"] for row in practices]).eq("is_active", True)
+                     .order("id").limit(1).execute()).data or []
+        if not questions:
+            return None
+        question = questions[0]
+        practice = next(row for row in practices if row["id"] == question["practice_set_id"])
+    if not practice or not practice.get("is_active"):
+        return None
+    return str(question["id"]), _speaking_presentation(practice, question)
+
+
+@daily_challenge.get("/api/daily-challenge/preview/speaking-question")
+def preview_speaking_question():
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        if not _is_admin_user(user_id):
+            return jsonify({"error": "Admin access required"}), 403
+        kind = request.args.get("practice_type", "open")
+        if kind not in ("open", "pronunciation", "translation"):
+            return jsonify({"error": "Invalid speaking practice type"}), 400
+        source = _preview_speaking_source(practice_type=kind)
+        if not source:
+            return jsonify({"error": "No speaking question is available for this format"}), 404
+        question_id, presentation = source
+        return jsonify({"id": question_id, "position": ITEM_COUNT, "type": "speaking", **presentation["display"]})
+    except Exception as exc:
+        print(f"Daily Challenge speaking preview failed: {exc}")
+        return jsonify({"error": "Could not load the speaking preview"}), 503
+
+
+@daily_challenge.post("/api/daily-challenge/preview/speaking-evaluate")
+def preview_speaking_evaluate():
+    """Use the real evaluator and quotas without writing lesson/challenge progress."""
+    try:
+        user_id = _user_id()
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+        if not _is_admin_user(user_id):
+            return jsonify({"error": "Admin access required"}), 403
+        question_id = request.form.get("question_id")
+        if not question_id:
+            return jsonify({"error": "A speaking question is required"}), 400
+        source = _preview_speaking_source(question_id=question_id)
+        if not source:
+            return jsonify({"error": "Speaking question not found"}), 404
+        attempt = int(request.form.get("instructional_attempt_number", 1))
+        unclear_count = int(request.form.get("unclear_audio_count", 0))
+        previous = json.loads(request.form.get("previous_evaluation", "null"))
+        if attempt not in (1, 2) or not 0 <= unclear_count < UNCLEAR_AUDIO_RETRY_LIMIT:
+            return jsonify({"error": "Invalid speaking attempt"}), 400
+        if previous is not None and not isinstance(previous, dict):
+            return jsonify({"error": "Invalid previous evaluation"}), 400
+        if attempt == 2 and not previous:
+            return jsonify({"error": "The second attempt requires the first evaluation"}), 400
+        evaluation, error, policy = _evaluate_challenge_recording(user_id, source[1], attempt, previous)
+        if error:
+            return error
+        retry, next_state, retry_response = _speaking_retry_state(evaluation, attempt, unclear_count, previous, policy)
+        if retry:
+            return jsonify({**retry_response, "unclear_audio_count": next_state["unclear_audio_count"]})
+        return jsonify({"is_correct": evaluation["status"] == "pass", "evaluation": evaluation})
+    except (ValueError, TypeError):
+        return jsonify({"error": "Invalid speaking attempt"}), 400
+    except Exception as exc:
+        print(f"Daily Challenge speaking preview evaluation failed: {exc}")
+        return jsonify({"error": "Could not check your recording"}), 503
+
+
 @daily_challenge.post("/api/daily-challenge/items/<item_id>/speaking-evaluate")
 def evaluate_speaking_item(item_id):
     received_at = datetime.now(timezone.utc)
@@ -705,34 +902,23 @@ def evaluate_speaking_item(item_id):
             return error
         if item["source_type"] != "speaking_coach":
             return jsonify({"error": "This is not a speaking question"}), 400
-        audio = request.files.get("audio")
-        if not audio:
-            return jsonify({"error": "Audio recording is required"}), 400
-        audio_bytes = audio.read(MAX_AUDIO_BYTES + 1)
-        if not audio_bytes:
-            return jsonify({"error": "Audio recording is empty"}), 400
-        if len(audio_bytes) > MAX_AUDIO_BYTES:
-            return jsonify({"error": "Audio recording exceeds 10 MB"}), 413
-        mime = (audio.mimetype or "").lower().split(";", 1)[0]
-        provider_mime = ALLOWED_AUDIO_MIME_TYPES.get(mime)
-        if not provider_mime and _looks_like_wav(audio_bytes):
-            provider_mime = "audio/wav"
-        if not provider_mime:
-            return jsonify({"error": "Unsupported audio format"}), 415
-        reservation = _reserve_speaking_coach_usage(user_id)
-        if not reservation["allowed"]:
-            return _speaking_coach_limit_response(reservation)
-        presentation = item["presentation"]
-        result = evaluate_speaking_attempt(
-            audio_bytes=audio_bytes, audio_mime_type=provider_mime,
-            practice_type=presentation["practice_type"], focus=presentation["focus"],
-            focus_items=presentation["focus_items"], prompt_en=presentation["prompt_en"],
-            prompt_th=presentation["prompt_th"], target_answers=presentation["target_answers"],
-            examples=presentation["examples"], instructional_attempt_number=1,
-        )
-        evaluation = result.evaluation.model_dump(mode="json")
-        if evaluation["status"] == "unclear_audio":
-            return jsonify({"retry_recording": True, "evaluation": evaluation})
+        state = item.get("answer_payload") or {}
+        attempt = min(2, max(1, int(state.get("instructional_attempt_number") or 1)))
+        unclear_count = int(state.get("unclear_audio_count") or 0)
+        if unclear_count >= UNCLEAR_AUDIO_RETRY_LIMIT:
+            return jsonify({"error": "Please skip this question after repeated unclear recordings."}), 409
+        evaluation, error, policy = _evaluate_challenge_recording(user_id, item["presentation"], attempt, state.get("previous_evaluation"))
+        if error:
+            return error
+        retry, next_state, retry_response = _speaking_retry_state(evaluation, attempt, unclear_count, state.get("previous_evaluation"), policy)
+        if retry:
+            saved = (supabase_admin.table("daily_challenge_items").update({"answer_payload": next_state})
+                     .eq("id", item_id).eq("status", "pending").execute()).data
+            if not saved:
+                return jsonify({"error": "This item was already answered"}), 409
+            if retry_response.get("previous_evaluation"):
+                retry_response["previous_evaluation"] = {key: value for key, value in retry_response["previous_evaluation"].items() if not key.startswith("_")}
+            return jsonify(retry_response)
         correct = evaluation["status"] == "pass"
         saved = (supabase_admin.table("daily_challenge_items")
                  .update({"status": "answered", "answer_payload": {"evaluation": evaluation},
