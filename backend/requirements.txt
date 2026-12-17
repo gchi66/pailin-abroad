@@ -16,3 +16,4 @@ gunicorn>=21.0,<22.0     # WSGI HTTP server for UNIX
 requests>=2.0,<3.0       # HTTP client for Postmark API
 google-api-python-client>=2.0  # Google Sheets importer
 google-auth>=2.0           # Service-account credentials for Google Sheets
+openpyxl>=3.1,<4.0         # Read public/exported notification workbooks

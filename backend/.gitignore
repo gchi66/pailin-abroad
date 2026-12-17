@@ -9,6 +9,9 @@ data/
 !data/
 data/*
 !data/placement-test.json
+!data/notification_templates.csv
+!data/notification_sheet_keys/
+!data/notification_sheet_keys/*.csv
 tests/*
 !tests/test_app_lesson_progress.py
 !tests/test_exercise_bank_v2_importer.py
@@ -22,6 +25,9 @@ tests/*
 !tests/test_speaking_coach_importer.py
 !tests/test_prepare_vocab_importer.py
 !tests/test_daily_challenge.py
+!tests/test_notification_importer.py
+!tests/test_notification_schema.py
+!tests/test_notification_devices.py
 !tests/test_speaking_coach_routes.py
 !tests/test_speaking_coach_evaluator.py
 !tests/test_speaking_coach_audio.py

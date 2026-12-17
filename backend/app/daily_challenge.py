@@ -55,7 +55,7 @@ def _level_stage(level):
 
 def _today_and_deadline(zone):
     now = datetime.now(zone)
-    deadline = datetime.combine(now.date(), time(22, 0), zone).astimezone(timezone.utc)
+    deadline = datetime.combine(now.date() + timedelta(days=1), time.min, zone).astimezone(timezone.utc)
     return now.date(), deadline
 
 
@@ -99,6 +99,19 @@ def _lesson_image_url(value):
     if path and not re.search(r"\.[a-z0-9]+$", path, re.IGNORECASE):
         path += ".webp"
     return f"{Config.SUPABASE_URL.rstrip('/')}{LESSON_IMAGE_MARKER}{path}" if path else None
+
+
+def _grammar_review_answer_th(presentation):
+    """Use authored answer translations, never the untranslated question stem."""
+    question = presentation.get("question") or {}
+    translated = question.get("content_th") or {}
+    if not isinstance(translated, dict):
+        return None
+    english = question.get("content") or {}
+    localized = {**translated, "correct_option": english.get("correct_option")}
+    answer = _review_answer(presentation["exercise"], {"content": localized})
+    thai_lines = [line.strip() for line in answer.splitlines() if re.search(r"[\u0e00-\u0e7f]", line)]
+    return "\n".join(thai_lines) or None
 
 
 def _grammar_display(display):
@@ -149,7 +162,7 @@ def _grammar_item_display(item):
     content = dict(display.get("content") or {})
     # Older session snapshots omitted the media key on audio-only lesson items.
     if (item["source_type"] == "lesson_practice"
-            and display.get("exercise_type") == "fill_blank"
+            and display.get("exercise_type") in ("fill_blank", "multiple_choice")
             and not content.get("audio_key")
             and not (content.get("text") or content.get("stem"))):
         exercise_id, index = item["source_key"].rsplit(":", 1)
@@ -160,6 +173,16 @@ def _grammar_item_display(item):
             content["audio_key"] = entries[int(index)].get("audio_key")
     display["content"] = content
     return _grammar_display(display)
+
+
+def _answered_correct_option(item):
+    """Reveal a grammar choice only in the submitted answer response."""
+    presentation = item["presentation"]
+    if item["source_type"] == "prepare_vocab":
+        return presentation.get("correct_option")
+    if presentation.get("exercise", {}).get("exercise_type") == "multiple_choice":
+        return (presentation.get("question", {}).get("content") or {}).get("correct_option")
+    return None
 
 
 def _current_item(session, items):
@@ -468,7 +491,7 @@ def _speaking_presentation(practice, question):
 
 def _speaking_candidates(level):
     lessons = [row for row in _rows("lessons", "id,level")
-               if isinstance(row.get("level"), int) and max(2, level - 2) <= row["level"] <= level]
+               if isinstance(row.get("level"), int) and max(1, level - 2) <= row["level"] <= level]
     lesson_ids = [row["id"] for row in lessons]
     candidates = []
     for start in range(0, len(lesson_ids), 100):
@@ -502,6 +525,17 @@ def _plan_item_changes(existing, selected):
     protected = [row for row in existing if row["status"] != "pending" or row.get("shown_at")]
     remaining = Counter(_item_kind(row) for row in selected)
     remaining.subtract(_item_kind(row) for row in protected)
+    protected_positions = {row["position"] for row in protected}
+    late_slots = [position for position in (4, 5) if position not in protected_positions]
+    # Keep valid saved speaking positions stable, otherwise prefer the newly
+    # selected order. Reserve the slot before retaining other unseen questions.
+    preferred = [row["position"] for row in existing if _item_kind(row) == "speaking_coach"]
+    preferred += [index for index, row in enumerate(selected, 1) if _item_kind(row) == "speaking_coach"]
+    preferred += late_slots
+    speaking_slots = set()
+    for position in preferred:
+        if position in late_slots and len(speaking_slots) < max(0, remaining["speaking_coach"]):
+            speaking_slots.add(position)
     used = {(row["source_type"], row["source_key"]) for row in protected}
     replace = []
     for row in existing:
@@ -510,6 +544,7 @@ def _plan_item_changes(existing, selected):
         kind = _item_kind(row)
         key = (row["source_type"], row["source_key"])
         valid = kind != "grammar" or _allowed_grammar(row["presentation"])
+        valid = valid and ((row["position"] in speaking_slots) == (kind == "speaking_coach"))
         if valid and remaining[kind] > 0 and key not in used:
             remaining[kind] -= 1
             used.add(key)
@@ -521,8 +556,9 @@ def _plan_item_changes(existing, selected):
     # use its remaining space for grammar/speaking before more vocabulary.
     candidates = sorted(selected, key=lambda row: _item_kind(row) == "prepare_vocab") if protected else selected
     changes = []
-    for position, old in slots:
+    for position, old in sorted(slots, key=lambda slot: slot[0]):
         question = next((row for row in candidates if remaining[_item_kind(row)] > 0
+                         and ((position in speaking_slots) == (_item_kind(row) == "speaking_coach"))
                          and (row.get("source_type", "prepare_vocab"), row["source_key"]) not in used), None)
         if question is None:
             raise ValueError("Could not complete this challenge's question set")
@@ -537,15 +573,14 @@ def _fill_items(session, user_id, today):
     if len(existing) >= ITEM_COUNT and not any(row["status"] == "pending" and not row.get("shown_at") for row in existing):
         return
     level = session["level"]
-    grammar_count = 2 if level == 1 else 1 if level <= 4 else 2 if level <= 8 else 3
+    grammar_count = 1 if level <= 4 else 2 if level <= 8 else 3
     speaking = []
-    if level > 1:
-        pool = _speaking_candidates(level)
-        if pool:
-            speaking = _pick_questions(pool, _recently_shown(user_id, today, "speaking_coach"),
-                                       f"{user_id}:{today.isoformat()}:speaking", 1)
-        else:
-            grammar_count += 1
+    pool = _speaking_candidates(level)
+    if pool:
+        speaking = _pick_questions(pool, _recently_shown(user_id, today, "speaking_coach"),
+                                   f"{user_id}:{today.isoformat()}:speaking", 1)
+    else:
+        grammar_count += 1
     grammar = []
     if grammar_count:
         pool = _grammar_candidates(level)
@@ -555,8 +590,11 @@ def _fill_items(session, user_id, today):
         if len(grammar) < grammar_count:
             print(f"Daily Challenge level {level}: only {len(grammar)}/{grammar_count} eligible grammar items")
     vocabulary = _select_questions(level, user_id, today, ITEM_COUNT - len(grammar) - len(speaking))
-    selected = vocabulary + grammar + speaking
-    random.Random(f"{user_id}:{today.isoformat()}:order").shuffle(selected)
+    order_rng = random.Random(f"{user_id}:{today.isoformat()}:order")
+    selected = vocabulary + grammar
+    order_rng.shuffle(selected)
+    for question in speaking:
+        selected.insert(order_rng.choice((3, 4)), question)
     rows = []
     for position, old, question in _plan_item_changes(existing, selected):
         snapshot = {
@@ -617,7 +655,7 @@ def start_challenge():
                               .eq("challenge_date", today.isoformat()))
         if session is None:
             if datetime.now(timezone.utc) >= deadline:
-                return jsonify({"error": "Today's challenge closed at 10 PM"}), 409
+                return jsonify({"error": "Today's challenge closed at midnight"}), 409
             user = (supabase_admin.table("users").select("current_level")
                     .eq("id", user_id).single().execute()).data
             level = user["current_level"]
@@ -687,7 +725,7 @@ def answer_item(item_id):
                 "item_id": item_id, "selected_option": item["answer_payload"].get("selected_option"),
                 "user_answer": item["answer_payload"].get("user_answer"),
                 "is_correct": item["is_correct"],
-                "correct_option": item["presentation"].get("correct_option"),
+                "correct_option": _answered_correct_option(item),
             }))
         if session["status"] != "in_progress":
             return jsonify({"error": "Today's challenge is closed"}), 409
@@ -734,10 +772,11 @@ def answer_item(item_id):
             "item_id": item_id, "selected_option": choice if item["source_type"] == "prepare_vocab" else None,
             "user_answer": user_answer if item["source_type"] != "prepare_vocab" else None,
             "is_correct": correct,
-            "correct_option": item["presentation"].get("correct_option"),
+            "correct_option": _answered_correct_option(item),
             "feedback_en": grading.get("feedback_en"), "feedback_th": grading.get("feedback_th"),
             "review_answer": _review_answer(item["presentation"]["exercise"], item["presentation"]["question"])
             if grading else None,
+            "review_answer_th": _grammar_review_answer_th(item["presentation"]) if grading else None,
         }))
     except Exception as exc:
         print(f"Daily Challenge answer failed: {exc}")

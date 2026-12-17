@@ -1,0 +1,47 @@
+﻿,,,,,,
+,Lunchtime reminder copy,,,,,
+,Lunchtime copy,,,,,
+,,,,,,
+x,Start a streak,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,No streak yet / first challenge,Meet your Daily Challenge!,5 quick English questions. Try your first challenge and start your streak.,มาลองทำ Daily Challenge กัน!,คำถามภาษาอังกฤษสั้นๆ แค่ 5 ข้อ ลองทำชาเลนจ์แรกแล้วเริ่มเก็บสตรีคกันเลย,lunchtime_streak_start_01
+,No streak yet / first challenge,Lunch break challenge?,Try your first Daily Challenge. It only takes 2 minutes!,พักเที่ยงนี้มาลองทำชาเลนจ์กันไหม?,ลองทำ Daily Challenge ครั้งแรก ใช้เวลาแค่ 2 นาทีเท่านั้น!,lunchtime_streak_start_02
+,No streak yet / first challenge,Today is a good day to start.,Take your first step with Pailin’s Daily Challenge.,วันนี้เป็นวันดีๆ ที่จะเริ่มต้นนะ,ก้าวแรกของเธอ เริ่มได้ที่ Daily Challenge ของไพลินเลย,lunchtime_streak_start_03
+,No streak yet / first challenge,Your first little English date 💙,Join Pailin for 5 quick questions!,เดทภาษาอังกฤษครั้งแรกของเรา 💙,มาเจอกับไพลินและคำถามสั้นๆ 5 ข้อกัน!,lunchtime_streak_start_04
+,No streak yet / first challenge,"Ready, set, English!",Try your first Daily Challenge and see how you do.,เตรียมตัวให้พร้อม แล้วมาฝึกอังกฤษกัน!,ลองทำ Daily Challenge ครั้งแรกดูสิ ว่าจะได้กี่คะแนน,lunchtime_streak_start_05
+,No streak yet / first challenge,Every streak starts somewhere!,Start yours with 5 quick English questions.,ทุกสตรีคย่อมมีก้าวแรกเสมอ!,มาเริ่มสตรีคของเธอด้วยคำถามภาษาอังกฤษ 5 ข้อกัน,lunchtime_streak_start_06
+,Streak broken / restart today,A little English every day,Start a fresh streak with Pailin’s Daily Challenge!,ฝึกอังกฤษวันละนิด จิตแจ่มใส,มาเริ่มเก็บสตรีคใหม่กับ Daily Challenge ของไพลินกันเถอะ!,lunchtime_streak_restart_01
+,Streak broken / restart today,Fresh start?,Let’s start a new streak together!,มาเริ่มต้นใหม่กันไหม?,มาเริ่มเก็บสตรีคใหม่ไปด้วยกันนะ!,lunchtime_streak_restart_02
+,Streak broken / restart today,Time for a comeback!,A quick Daily Challenge is all it takes to start again.,ได้เวลาคัมแบ็กแล้ว!,แค่ทำ Daily Challenge สั้นๆ ก็เริ่มต้นใหม่ได้ทันที,lunchtime_streak_restart_03
+,Streak broken / restart today,"New day, new streak!",Let’s get back into our little English routine.,วันใหม่ สตรีคใหม่!,กลับมาฝึกภาษาอังกฤษเป็นประจำด้วยกันเหมือนเดิมนะ,lunchtime_streak_restart_04
+,Streak broken / restart today,Let’s try this again!,Pailin's Daily Challenge is ready when you are.,มาลองลุยกันใหม่อีกครั้ง!,Daily Challenge ของไพลินพร้อมเสมอเมื่อเธอพร้อมนะ,lunchtime_streak_restart_05
+,Streak broken / restart today,It’s comeback season!,Start a fresh streak with today’s Daily Challenge.,ถึงเวลาคัมแบ็กแล้วนะ!,เริ่มสตรีคใหม่ได้ง่ายๆ กับ Daily Challenge วันนี้เลย,lunchtime_streak_restart_06
+,Streak broken / restart today,Today can be your Day 1.,Let’s build a new English streak together.,ให้วันนี้เป็น Day 1 ของเธอกันเถอะ,มาสร้างสตรีคภาษาอังกฤษใหม่ไปด้วยกันนะ,lunchtime_streak_restart_07
+,,,,,,
+x,Keep a streak going,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,Streak not earned today,Time for our English date 💙,Keep your streak going with Pailin’s Daily Challenge—or jump into a lesson.,ได้เวลาเดทภาษาอังกฤษของเราแล้ว 💙,รักษาสตรีคต่อด้วย Daily Challenge ของไพลิน หรือจะเข้าไปเรียนบทเรียนก็ได้นะ,lunchtime_streak_continue_01
+,Streak not earned today,Look at you go!,You’re on a {streak_days}-day streak. A lesson or Pailin’s Daily Challenge keeps it going.,เก่งไม่เบาเลยนะเรา!,ตอนนี้เธอเก็บสตรีคได้ {streak_days} วันแล้ว เรียนต่อหรือทำ Daily Challenge เพื่อรักษาสตรีคไว้เลย,lunchtime_streak_continue_02
+,Streak not earned today,Got 2 minutes? ⚡,Pailin’s Daily Challenge is ready. Keep your streak going today!,มีเวลาว่าง 2 นาทีไหม? ⚡,Daily Challenge ของไพลินพร้อมแล้ว มาต่อสตรีควันนี้กันเถอะ!,lunchtime_streak_continue_03
+,Streak not earned today,Your daily dose of English 💙,5 little questions to keep your brain going.,เติมภาษาอังกฤษประจำวันกันหน่อย 💙,5 คำถามเบาๆ ช่วยกระตุ้นสมองระหว่างวัน,lunchtime_streak_continue_04
+,Streak not earned today,Lunch break = English break,Let’s squeeze in a quick Daily Challenge!,พักเที่ยง = เวลาฝึกอังกฤษ,แวะมาทำ Daily Challenge สักแป๊บกันเถอะ!,lunchtime_streak_continue_05
+,Streak not earned today,Hello from LA! 🌴,Pailin has 5 new English questions for you today.,ทักทายจาก LA จ้า! 🌴,วันนี้ไพลินมีคำถามภาษาอังกฤษใหม่ๆ มาฝาก 5 ข้อนะ,lunchtime_streak_continue_06
+,Streak not earned today,Let’s be productive today!,Check English practice off your to-do list in just 2 minutes.,วันนี้มาทำตัวให้ Productive กัน!,เช็กลิสต์ฝึกภาษาอังกฤษให้เสร็จไปเลยในเวลาแค่ 2 นาที,lunchtime_streak_continue_07
+,Streak not earned today,"Hey, study buddy!",Ready for a 2-minute English practice?,เฮ้ เพื่อนซี้สายเรียน!,พร้อมฝึกภาษาอังกฤษสั้นๆ แค่ 2 นาทีหรือยัง?,lunchtime_streak_continue_08
+,Streak not earned today,Busy day?,Let’s squeeze in just 2 minutes of English.,วันนี้ยุ่งอยู่เหรอ?,แบ่งเวลามาฝึกภาษาอังกฤษแค่ 2 นาทีก็พอแล้วนะ,lunchtime_streak_continue_09
+,,,,,,
+x,Reach a milestone,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,Today would earn day 2,Off to a good start!,Make it 2 days in a row with Pailin’s Daily Challenge.,เริ่มต้นได้ดีเลย!,มาต่อให้ครบ 2 วันติดด้วย Daily Challenge ของไพลินกันเถอะ,lunchtime_streak_milestone_02_01
+,Today would earn day 7,Your first full week!,You’re just 5 questions away from a 7-day streak.,จะครบสัปดาห์แรกแล้วนะ!,อีกแค่ 5 คำถามก็จะเก็บสตรีคครบ 7 วันแล้ว,lunchtime_streak_milestone_07_01
+,Today would earn day 14,Two weeks?! 🤩,Today could be day 14. Keep going with Pailin’s Daily Challenge.,จะ 2 สัปดาห์แล้วเหรอเนี่ย?! 🤩,วันนี้ครบวันที่ 14 ได้เลยนะ มาลุยต่อกับ Daily Challenge ของไพลินกัน,lunchtime_streak_milestone_14_01
+,Today would earn day 20,A 20-day streak looks good on you!,Let's make it happen today. Complete your Daily Challenge!,สตรีค 20 วันนี่มันเท่สุดๆ ไปเลย!,มาทำให้สำเร็จในวันนี้กัน ทำ Daily Challenge ให้จบเลย!,lunchtime_streak_milestone_20_01
+,"Today would earn day 30, 40, 50 (every 10 days)",Pailin is freaking out!,You’re one day from your (x)-day streak. Keep it going with Pailin’s Daily Challenge.,ไพลินตื่นเต้นแทนไม่ไหวแล้ว!,อีกแค่วันเดียวก็จะครบสตรีค (x) วันแล้ว ลุยต่อกับ Daily Challenge ของไพลินเลย,lunchtime_streak_milestone_every_10_from_30_01
+,,Something to celebrate today!,You’re just 5 questions away from a (x)-day streak.,วันนี้มีเรื่องให้ฉลองแล้ว!,อีกแค่ 5 คำถามก็จะถึงสตรีค (x) วันแล้วนะ,lunchtime_streak_milestone_every_10_from_30_02
+,,A little milestone celebration 🎉,Let’s make it (x) days in a row!,ฉลองความสำเร็จเล็กๆ กันหน่อย 🎉,มาทำให้ครบ (x) วันติดกันเลย!,lunchtime_streak_milestone_every_10_from_30_03
+,,Look how far you’ve come!,Almost (x) days of English together.,ดูสิว่าเธอมาไกลแค่ไหนแล้ว!,เกือบครบ (x) วันที่เราฝึกภาษาอังกฤษด้วยกันแล้วนะ,lunchtime_streak_milestone_every_10_from_30_04
+,,We make a pretty good team.,Let’s reach (x) days together!,เราเป็นทีมที่เข้าขากันดีสุดๆ เลยนะ,มาเก็บให้ถึง (x) วันไปด้วยกันเถอะ!,lunchtime_streak_milestone_every_10_from_30_05
+,,You’re making this look easy.,Ready to reach your (x)-day streak?,ทำไมดูเก่งและง่ายขนาดนี้เนี่ย,พร้อมจะคว้าสตรีค (x) วันหรือยัง?,lunchtime_streak_milestone_every_10_from_30_06

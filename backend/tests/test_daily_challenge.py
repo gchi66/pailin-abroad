@@ -13,6 +13,18 @@ from app.daily_challenge import _level_stage, _pick_grammar, _pick_questions, _t
 challenge = import_module("app.daily_challenge")
 
 
+def test_review_translation_uses_authored_answer_instead_of_question_translation():
+    presentation = {"exercise": {"exercise_type": "fill_blank"}, "question": {
+        "content": {"accepted_answers": ["at home"]},
+        "content_th": {"text": "เธออยู่ที่ไหน?", "review_answer": "at home\nที่บ้าน"},
+    }}
+    assert challenge._grammar_review_answer_th(presentation) == "ที่บ้าน"
+    presentation["question"]["content_th"] = {"text": "เธออยู่ที่ไหน?"}
+    assert challenge._grammar_review_answer_th(presentation) is None
+    presentation["question"]["content_th"] = {"review_answer": "at home"}
+    assert challenge._grammar_review_answer_th(presentation) is None
+
+
 def test_level_uses_four_level_stages():
     assert [_level_stage(level) for level in (1, 4, 5, 8, 9, 12, 13, 16)] == [
         "Beginner", "Beginner", "Intermediate", "Intermediate",
@@ -20,12 +32,29 @@ def test_level_uses_four_level_stages():
     ]
 
 
-def test_deadline_is_ten_pm_local_time():
-    zone = ZoneInfo("America/Denver")
+@pytest.mark.parametrize("name", ["Asia/Bangkok", "America/Denver", "Pacific/Auckland", "UTC"])
+def test_deadline_is_next_midnight_local_time(name):
+    zone = ZoneInfo(name)
     today, deadline = _today_and_deadline(zone)
     local_deadline = deadline.astimezone(zone)
-    assert local_deadline.date() == today
-    assert (local_deadline.hour, local_deadline.minute) == (22, 0)
+    assert local_deadline.date() == today + timedelta(days=1)
+    assert (local_deadline.hour, local_deadline.minute) == (0, 0)
+
+
+@pytest.mark.parametrize("instant,hours_remaining", [
+    (datetime(2026, 3, 8, 5, 30, tzinfo=timezone.utc), 22.5),
+    (datetime(2026, 11, 1, 4, 30, tzinfo=timezone.utc), 24.5),
+])
+def test_midnight_uses_local_calendar_date_across_dst(monkeypatch, instant, hours_remaining):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(challenge, "datetime", FrozenDateTime)
+    today, deadline = challenge._today_and_deadline(ZoneInfo("America/New_York"))
+    assert deadline.astimezone(ZoneInfo("America/New_York")).date() == today + timedelta(days=1)
+    assert (deadline - instant).total_seconds() / 3600 == hours_remaining
 
 
 def test_no_session_status_and_start_are_not_server_errors(monkeypatch):
@@ -246,7 +275,7 @@ def test_speaking_uses_current_and_previous_two_levels(monkeypatch):
     monkeypatch.setattr(challenge, "_rows", rows)
     for level in (1, 2, 5, 6):
         assert {row["source_key"] for row in challenge._speaking_candidates(level)} == {
-            str(value) for value in range(max(2, level - 2), level + 1)}
+            str(value) for value in range(max(1, level - 2), level + 1)}
 
 
 def test_non_multiple_choice_lesson_is_excluded_from_new_challenges(monkeypatch):
@@ -303,7 +332,8 @@ def test_grammar_audio_endpoint_signs_owned_session_clip(monkeypatch):
     assert ("audio_snippets", [("lesson_external_id", "1.7"), ("audio_key", "1.7_practice_03")]) in queries
 
 
-def test_saved_audio_only_snapshot_recovers_missing_key(monkeypatch):
+@pytest.mark.parametrize("exercise_type", ["fill_blank", "multiple_choice"])
+def test_saved_audio_only_snapshot_recovers_missing_key(monkeypatch, exercise_type):
     class Query:
         def select(self, *args): return self
         def eq(self, *args): return self
@@ -312,11 +342,51 @@ def test_saved_audio_only_snapshot_recovers_missing_key(monkeypatch):
             return SimpleNamespace(data={"items": [{"text": "", "audio_key": "1.7_practice_03", "answer": "38"}]})
 
     monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=lambda name: Query()))
-    item = {"source_type": "lesson_practice", "source_key": "50720:0", "presentation": {"display": {"exercise_type": "fill_blank", "content": {"text": "", "blanks": [{"id": "b1"}]}}}}
+    item = {"source_type": "lesson_practice", "source_key": "50720:0", "presentation": {"display": {"exercise_type": exercise_type, "content": {"text": "", "blanks": [{"id": "b1"}]}}}}
     display = challenge._grammar_item_display(item)
     assert display["content"]["audio_key"] == "1.7_practice_03"
     assert "38" not in str(display)
     assert "audio_key" not in item["presentation"]["display"]["content"]
+
+
+@pytest.mark.parametrize("source", ["exercise_bank", "lesson_practice"])
+@pytest.mark.parametrize("already_answered", [False, True])
+def test_grammar_answer_reveals_correct_option_after_submission(monkeypatch, source, already_answered):
+    item = {
+        "id": "item", "session_id": "session", "source_type": source,
+        "status": "answered" if already_answered else "pending",
+        "answer_payload": {"user_answer": "B"}, "is_correct": False,
+        "presentation": {
+            "exercise": {"exercise_type": "multiple_choice"},
+            "question": {"content": {"text": "___ he home?", "correct_option": "A",
+                "options": [{"label": "A", "text": "Is"}, {"label": "B", "text": "Are"}]}},
+            "display": {"exercise_type": "multiple_choice", "content": {"text": "___ he home?"}},
+        },
+    }
+    session = {"id": "session", "status": "in_progress",
+               "deadline_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+
+    class Query:
+        def __init__(self, table): self.table = table
+        def select(self, *args): return self
+        def eq(self, *args): return self
+        def maybe_single(self): return self
+        def update(self, *args): return self
+        def execute(self):
+            return SimpleNamespace(data=item if self.table == "daily_challenge_items" else session)
+
+    monkeypatch.setattr(challenge, "supabase_admin", SimpleNamespace(table=Query))
+    monkeypatch.setattr(challenge, "_user_id", lambda: "user")
+    monkeypatch.setattr(challenge, "_session_items", lambda _: [item])
+    monkeypatch.setattr(challenge, "_complete_if_ready", lambda value: value)
+    monkeypatch.setattr(challenge, "_response", lambda _, **kwargs: kwargs)
+    assert "correct_option" not in str(challenge._grammar_item_display(item))
+    app = Flask(__name__)
+    app.register_blueprint(challenge.daily_challenge)
+    response = app.test_client().post('/api/daily-challenge/items/item/answer', json={"user_answer": "B"})
+    assert response.status_code == 200
+    assert response.json["last_answer"]["correct_option"] == "A"
+    assert response.json["last_answer"]["is_correct"] is False
 
 
 def _candidate(kind, key):
@@ -572,9 +642,9 @@ def test_retry_policy_context_stays_private_when_resuming_a_live_question():
 
 
 @pytest.mark.parametrize("level,grammar,speaking,vocab,speaking_available", [
-    (1, 2, 0, 3, True), (2, 1, 1, 3, True), (4, 1, 1, 3, True),
+    (1, 1, 1, 3, True), (2, 1, 1, 3, True), (4, 1, 1, 3, True),
     (5, 2, 1, 2, True), (9, 3, 1, 1, True), (16, 3, 1, 1, True),
-    (2, 2, 0, 3, False), (9, 4, 0, 1, False),
+    (1, 2, 0, 3, False), (2, 2, 0, 3, False), (9, 4, 0, 1, False),
 ])
 def test_new_challenge_mix_includes_grammar_at_every_level(monkeypatch, level, grammar, speaking, vocab, speaking_available):
     inserted = []
@@ -597,6 +667,31 @@ def test_new_challenge_mix_includes_grammar_at_every_level(monkeypatch, level, g
     assert sum(row["source_type"] == "speaking_coach" for row in inserted) == speaking
     assert sum(row["source_type"] == "prepare_vocab" for row in inserted) == vocab
     assert {row["position"] for row in inserted} == {1, 2, 3, 4, 5}
+    assert all(row["position"] in (4, 5) for row in inserted if row["source_type"] == "speaking_coach")
+
+
+@pytest.mark.parametrize("speaking_position", [1, 2, 3, 4, 5])
+def test_unseen_saved_speaking_moves_to_late_slot(speaking_position):
+    selected = [_candidate("vocab", f"v{i}") for i in range(3)]
+    selected += [_candidate("grammar", "g1"), _candidate("speaking", "s1")]
+    ordered = selected[:-1].copy()
+    ordered.insert(speaking_position - 1, selected[-1])
+    existing = [_saved(row, index) for index, row in enumerate(ordered, 1)]
+    changes = challenge._plan_item_changes(existing, selected)
+    final = {row["position"]: row for row in existing}
+    final.update({position: question for position, _, question in changes})
+    assert len(final) == 5
+    assert len({(row["source_type"], row["source_key"]) for row in final.values()}) == 5
+    assert all(position in (4, 5) for position, row in final.items() if row["source_type"] == "speaking_coach")
+    if speaking_position in (4, 5):
+        assert changes == []
+
+
+def test_already_displayed_early_speaking_is_not_replaced():
+    selected = [_candidate("speaking", "s1"), _candidate("grammar", "g1")]
+    selected += [_candidate("vocab", f"v{i}") for i in range(3)]
+    existing = [_saved(row, index, shown=index == 1) for index, row in enumerate(selected, 1)]
+    assert challenge._plan_item_changes(existing, selected) == []
 
 
 def test_old_vocabulary_only_session_refreshes_unseen_slots():
@@ -606,6 +701,21 @@ def test_old_vocabulary_only_session_refreshes_unseen_slots():
     assert len(changes) == 2
     assert all(old["position"] != 1 and question["source_type"] == "exercise_bank" for _, old, question in changes)
     assert all(old["shown_at"] is None for _, old, _ in changes)
+
+
+def test_level_one_mix_adds_speaking_to_unseen_slots_in_saved_challenge():
+    existing = [_saved(_candidate("vocab", f"v{i}"), i, shown=i == 1) for i in range(1, 4)]
+    existing += [_saved(_candidate("grammar", f"g{i}"), i) for i in range(4, 6)]
+    selected = [_candidate("vocab", f"new-v{i}") for i in range(3)]
+    selected += [_candidate("grammar", "new-g"), _candidate("speaking", "s1")]
+
+    changes = challenge._plan_item_changes(existing, selected)
+
+    assert len(changes) == 1
+    _, old, replacement = changes[0]
+    assert old["source_type"] == "exercise_bank"
+    assert old["shown_at"] is None
+    assert replacement["source_type"] == "speaking_coach"
 
 
 def test_rebalance_never_changes_answered_or_displayed_items():
@@ -668,6 +778,7 @@ def test_refresh_update_is_guarded_against_concurrent_display(monkeypatch):
     monkeypatch.setattr(challenge, "_session_items", lambda session_id: existing)
     monkeypatch.setattr(challenge, "_recently_shown", lambda *args: {})
     monkeypatch.setattr(challenge, "_grammar_candidates", lambda level: [_candidate("grammar", f"g{i}") for i in range(2)])
+    monkeypatch.setattr(challenge, "_speaking_candidates", lambda level: [])
     monkeypatch.setattr(challenge, "_select_questions", lambda level, user, today, count: [_candidate("vocab", f"new-v{i}") for i in range(count)])
     challenge._fill_items({"id": "session", "level": 1}, "learner", date(2026, 12, 15))
     assert len(calls) == 2

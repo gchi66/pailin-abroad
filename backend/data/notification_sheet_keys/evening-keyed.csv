@@ -1,0 +1,72 @@
+﻿,,,,,,
+,Evening reminder copy,,,,,
+,Evening copy,,,,,
+,,,,,,
+x,First challenge,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,Never completed a challenge,Ready for your first challenge?,5 quick English questions are waiting in Pailin’s Daily Challenge.,พร้อมสำหรับชาเลนจ์แรกหรือยัง?,คำถามภาษาอังกฤษสั้นๆ 5 ข้อรออยู่ใน Daily Challenge ของไพลินนะ,evening_first_challenge_01
+,Never completed a challenge,How good is your English? 👀,Put your skills to the test with Pailin’s Daily Challenge.,ภาษาอังกฤษเธอเป๊ะแค่ไหนกันนะ? 👀,มาลองวัดสกิลกันใน Daily Challenge ของไพลินเลย,evening_first_challenge_02
+,Never completed a challenge,Have you tried the Daily Challenge?,"5 quick English questions, every day. Give it a go!",ลองเล่น Daily Challenge หรือยัง?,คำถามภาษาอังกฤษสั้นๆ วันละ 5 ข้อ มาลองดูสักหน่อยสิ!,evening_first_challenge_03
+,Never completed a challenge,Meet your Daily Challenge!,Test your English in just 2 minutes a day.,มาทำความรู้จัก Daily Challenge กัน!,ทดสอบภาษาอังกฤษของเธอได้ทุกวัน ใช้เวลาแค่ 2 นาทีเอง,evening_first_challenge_04
+,Never completed a challenge,5 questions. 2 minutes.,Try your first Daily Challenge and see how you do!,5 ข้อ แค่ 2 นาที,ลองทำ Daily Challenge ครั้งแรกดูสิ ว่าจะทำได้ดีแค่ไหน!,evening_first_challenge_05
+,Never completed a challenge,Make English a daily habit!,Start with your first Daily Challenge today.,มาฝึกภาษาอังกฤษให้เป็นนิสัยประจำวันกัน!,เริ่มต้นได้ง่ายๆ ด้วย Daily Challenge แรกของเธอวันนี้เลย,evening_first_challenge_06
+,Never completed a challenge,A little English every day,Try Pailin’s Daily Challenge and make English part of your routine!,ภาษาอังกฤษวันละนิดทุกๆ วัน,ลองทำ Daily Challenge ของไพลิน ให้ภาษาอังกฤษเป็นส่วนหนึ่งของวันเธอนะ!,evening_first_challenge_07
+,,,,,,
+x,Daily invitation,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,Streak earned through a lesson,Streak secured. Fancy a challenge?,You’ve earned today’s streak. Try 5 questions in Pailin’s Daily Challenge.,เก็บสตรีควันนี้เรียบร้อย! มาลองชาเลนจ์หน่อยไหม?,วันนี้เก็บสตรีคได้แล้ว มาลองตอบคำถาม 5 ข้อใน Daily Challenge ของไพลินดูสิ,evening_streak_earned_01
+,Streak not earned today,Think you can get 5/5? 👀,Only one way to find out! Pailin’s Daily Challenge is waiting.,คิดว่าวันนี้จะได้ 5/5 ไหม? 👀,มีทางเดียวที่จะรู้! Daily Challenge ของไพลินรออยู่นะ,evening_streak_continue_01
+,Streak not earned today,It’s me again!,I’m here with 5 new questions in Pailin’s Daily Challenge.,ไพลินกลับมาอีกแล้วจ้า!,มาพร้อมคำถามใหม่ 5 ข้อใน Daily Challenge ของไพลินแล้วนะ,evening_streak_continue_02
+,Streak not earned today,Psst...,Pailin’s Daily Challenge is waiting for you.,จุ๊ๆ...,Daily Challenge ของไพลินกำลังรอเธออยู่นะ,evening_streak_continue_03
+,Streak not earned today,Keep your streak going!,Finish Pailin’s Daily Challenge before midnight to earn today’s streak.,อย่าให้สตรีคขาดนะ!,ทำ Daily Challenge ของไพลินให้จบก่อนเที่ยงคืนเพื่อเก็บสตรีควันนี้เลย,evening_streak_continue_04
+,Streak not earned today,"It's Pailin, your favorite Thai girl!",Ready for our little English date? It'll only take 2 minutes!,ไพลินเองจ้า สาวไทยคนโปรดของเธอไง!,พร้อมสำหรับเดทภาษาอังกฤษของเราหรือยัง? ใช้เวลาแค่ 2 นาทีเองนะ!,evening_streak_continue_05
+,Streak not earned today,Have 2 minutes to test your English?,That's all we ask!,มีเวลา 2 นาทีมาทดสอบภาษาอังกฤษไหม?,ขอเวลาแค่แป๊บเดียวเท่านั้นเอง!,evening_streak_continue_06
+,Streak not earned today,Challenge accepted? 😎,Can you get all 5 questions right in today's Daily Challenge?,รับคำท้าไหม? 😎,วันนี้เธอจะตอบถูกครบทั้ง 5 ข้อใน Daily Challenge หรือเปล่านะ?,evening_streak_continue_07
+,Streak not earned today,Got 2 minutes?,Your Daily Challenge is ready!,ว่างสัก 2 นาทีไหม?,Daily Challenge ของเธอพร้อมแล้วนะ!,evening_streak_continue_08
+,Streak not earned today,Caught you scrolling!,How about a little English practice instead?,แอบเห็นนะว่ากำลังไถมือถืออยู่!,เปลี่ยนมาฝึกภาษาอังกฤษด้วยกันสักแป๊บดีไหม?,evening_streak_continue_09
+,Streak not earned today,No excuses today!,"You've got 2 minutes for your Daily Challenge, right? Right?!",วันนี้ห้ามอู้นะ!,มีเวลา 2 นาทีให้ Daily Challenge อยู่แล้ว ใช่ไหม? ใช่ไหมล่ะ?!,evening_streak_continue_10
+,Streak not earned today,I have a question for you.,"Actually, I have 5. Open your Daily Challenge!",มีเรื่องจะถามหน่อย,จริงๆ มีตั้ง 5 ข้อแน่ะ เปิด Daily Challenge เลย!,evening_streak_continue_11
+,Streak not earned today,Knock knock!,It’s Pailin with your Daily Challenge!,ก๊อกๆ!,ไพลินเอา Daily Challenge มาเสิร์ฟแล้วจ้า!,evening_streak_continue_12
+,Streak not earned today,Don’t leave me on read!,Your Daily Challenge is waiting. 💙,อย่าอ่านแล้วไม่ตอบสิ!,Daily Challenge ของเธอรออยู่นะ 💙,evening_streak_continue_13
+,Streak not earned today,You. Me. English.,It’s a date! See you in today’s Daily Challenge.,เธอ เรา ภาษาอังกฤษ,นัดกันแล้วนะ! เจอกันใน Daily Challenge วันนี้เลย,evening_streak_continue_14
+,Streak not earned today,I made plans for us.,Nothing crazy. Just 5 little English questions.,ไพลินวางแผนไว้ให้เราแล้ว,ไม่มีอะไรยุ่งยาก แค่คำถามภาษาอังกฤษน่ารักๆ 5 ข้อเอง,evening_streak_continue_15
+,Streak not earned today,Just popping in!,Have you done your Daily Challenge yet?,แวะมาทักทายหน่อย!,วันนี้ทำ Daily Challenge ไปหรือยังเอ่ย?,evening_streak_continue_16
+,Streak not earned today,Feeling confident today?,Let’s see if you can get a perfect score on your Daily Challenge!,วันนี้มั่นใจแค่ไหน?,มาดูกันสิว่าวันนี้เธอจะเก็บคะแนนเต็มใน Daily Challenge ได้ไหม!,evening_streak_continue_17
+,Streak not earned today,Pailin challenges you!,5 questions. Show me what you’ve got.,ไพลินขอท้าเธอเลย!,5 ข้อเท่านั้น โชว์ฝีมือให้ดูหน่อยสิ,evening_streak_continue_18
+,Streak not earned today,Let’s put that brain to work.,Your 2-minute English workout is ready!,มาลับสมองกันหน่อยดีกว่า,คอร์สฝึกสมองภาษาอังกฤษ 2 นาทีพร้อมแล้ว!,evening_streak_continue_19
+,,,,,,
+x,Finish your challenge,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,"Challenge started, incomplete",Your challenge is waiting!,Pick up where you left off in Pailin’s Daily Challenge.,ชาเลนจ์ของเธอยังรออยู่นะ!,กลับมาทำ Daily Challenge ของไพลินต่อจากที่ค้างไว้ได้เลย,evening_challenge_in_progress_01
+,"Challenge started, incomplete",You're almost done with your Daily Challenge!,Finish it before midnight to keep up your Daily Streak!,Daily Challenge ใกล้เสร็จแล้วนะ!,รีบทำให้จบก่อนเที่ยงคืนเพื่อรักษา Daily Streak ของเธอไว้!,evening_challenge_in_progress_02
+,,,,,,
+x,Pailin misses you,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,Challenge inactivity: day 2,Pailin is upset...,Apparently you haven't done your Daily Challenge today!,ไพลินแอบงอนแล้วนะ...,ดูเหมือนวันนี้เธอยังไม่ได้ทำ Daily Challenge เลย!,evening_challenge_inactive_02_01
+,Challenge inactivity: day 5,Your Daily Challenge is getting lonely,Pailin has 5 questions waiting. Come see how you do!,Daily Challenge เหงาแย่แล้วนะ,ไพลินเตรียมคำถามไว้ให้ 5 ข้อ มาลองดูสิว่าจะได้กี่คะแนน!,evening_challenge_inactive_05_01
+,Challenge inactivity: day 7,Pailin is in her sad girl era,She misses you! Come back for her Daily Challenge.,ไพลินกำลังเข้าโหมดสาวขี้เหงาแล้ว,คิดถึงเธอจัง! กลับมาทำ Daily Challenge ด้วยกันเถอะนะ,evening_challenge_inactive_07_01
+,Challenge inactivity: day 2,Pailin misses you 🥺,Your Daily Challenge is just 5 questions. Is that too much to ask?,ไพลินคิดถึงเธอนะ 🥺,Daily Challenge มีแค่ 5 ข้อเอง ขอแค่นี้ไม่ได้เหรอ?,evening_challenge_inactive_02_02
+,Challenge inactivity: day 14,Hiiiii it’s Pailin!,I’ve missed our English dates. Have time for 5 quick questions?,ฮายยย ไพลินเองนะ!,คิดถึงเดทภาษาอังกฤษของเราจัง พอมีเวลาทำคำถามสั้นๆ 5 ข้อไหม?,evening_challenge_inactive_14_01
+,Challenge inactivity: day 30,Long time no challenge 🥺,Pailin’s Daily Challenge is here whenever you’re ready to jump back in.,ไม่ได้ทำชาเลนจ์ด้วยกันนานเลยนะ 🥺,Daily Challenge ของไพลินรออยู่เสมอ เมื่อไหร่ที่พร้อมก็กลับมาได้เลย,evening_challenge_inactive_30_01
+,,,,,,
+x,Streak milestones,,,,,
+,,,,,,
+,When,Title,Body,title_th,body_th,template_key
+,Today would earn day 2,You're off to a great start!,Finish your Daily Challenge for a 2-day streak!,เริ่มต้นได้ยอดเยี่ยมมาก!,ทำ Daily Challenge ให้จบเพื่อเก็บสตรีค 2 วันกันเลย!,evening_streak_milestone_02_01
+,"Today would earn day 7, 14, 21, 28, etc (every 7 days)",Your (x)-day streak is calling 📞,It needs a little attention before midnight.,สตรีค (x) วันกำลังเรียกหาเธออยู่นะ 📞,รีบมาดูแลน้องก่อนเที่ยงคืนด้วยล่ะ,evening_streak_milestone_every_7_from_7_01
+,,You're almost at a (x)-day streak!,Don't let it end today! Complete you Daily Challenge to keep it up.,อีกนิดเดียวก็จะครบสตรีค (x) วันแล้ว!,อย่าปล่อยให้ขาดตอนวันนี้เลยนะ! ทำ Daily Challenge ให้จบเพื่อไปต่อกัน,evening_streak_milestone_every_7_from_7_02
+,,Pailin believes in you!,Keep that (x)-day streak going with today’s Daily Challenge.,ไพลินเชื่อในตัวเธอนะ!,รักษาสตรีค (x) วันนี้ไว้ให้ได้ด้วย Daily Challenge วันนี้เลย,evening_streak_milestone_every_7_from_7_03
+,,Pailin is SO proud of you!,Can you believe you’re about to hit (x) days?,ไพลินภูมิใจในตัวเธอมากเลย!,ไม่อยากจะเชื่อเลยว่าเธอกำลังจะทำได้ครบ (x) วันแล้วนะเนี่ย?,evening_streak_milestone_every_7_from_7_04
+,,Our little English tradition 🥹,Almost (x) days together. Let’s keep it going!,ธรรมเนียมฝึกอังกฤษของเรา 🥹,เกือบครบ (x) วันแล้วนะ มาทำต่อไปด้วยกันเถอะ!,evening_streak_milestone_every_7_from_7_05
+,,"Okay, now you’re showing off.",A (x)-day streak? Go get it!,โอ้โห เก่งเกินไปแล้วนะเนี่ย,สตรีค (x) วันเลยเหรอ? ไปคว้ามาให้ได้นะ!,evening_streak_milestone_every_7_from_7_06
+,,Who’s this English superstar?,You’re one Daily Challenge away from a (x)-day streak!,ซุปตาร์ภาษาอังกฤษคนนี้ใครกันนะ?,ทำ Daily Challenge อีกแค่ครั้งเดียวก็จะครบสตรีค (x) วันแล้ว!,evening_streak_milestone_every_7_from_7_07
+,,Pailin is freaking out!,You’re about to hit a (x)-day streak - just finish your Daily Challenge!,ไพลินตื่นเต้นสุดๆ ไปเลย!,เธอกำลังจะถึงสตรีค (x) วันแล้ว แค่ทำ Daily Challenge ให้จบเท่านั้น!,evening_streak_milestone_every_7_from_7_08
+,,So close to your (x)-day streak!,Just 2 more minutes of English to get there.,อีกนิดเดียวก็จะถึงสตรีค (x) วันแล้ว!,ฝึกภาษาอังกฤษอีกแค่ 2 นาทีก็ถึงเป้าหมายแล้ว,evening_streak_milestone_every_7_from_7_09
+,,,,,,
+,,,,,,
+,Copy source,Adapted from the cofounder’s sheet.,English suggestions for review.,,,
+,Selection rule,Inactivity alone never means the streak broke.,Only use streak warnings when the streak is actually at risk.,,,
