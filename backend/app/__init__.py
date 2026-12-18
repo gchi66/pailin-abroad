@@ -10,6 +10,7 @@ from app.exercise_bank_v2 import exercise_bank_v2
 from app.speaking_coach import speaking_coach
 from app.daily_challenge import daily_challenge
 from app.notification_devices import notification_devices
+from app.notification_jobs import notification_jobs
 from app.config import Config
 
 def create_app():
@@ -59,4 +60,5 @@ def create_app():
     app.register_blueprint(speaking_coach)
     app.register_blueprint(daily_challenge)
     app.register_blueprint(notification_devices)
+    app.register_blueprint(notification_jobs)
     return app

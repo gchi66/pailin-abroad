@@ -16,7 +16,8 @@ def test_placement_test_seed_data_is_valid():
         for question in conversation["questions"]:
             assert question["choices"][-1] == "I don't know."
             assert question["choicesTh"][-1] == "ไม่รู้"
-            assert question["correctChoice"] < 4
+            assert len(question["choices"]) == len(question["choicesTh"]) == 4
+            assert question["correctChoice"] < 3
 
 
 def test_validation_rejects_incomplete_score_coverage():
@@ -35,3 +36,10 @@ def test_validation_rejects_placement_above_level_nine():
     conversations[-1]["scoring_rules"][-1]["level"] = 13
     errors = validate_placement_test(conversations)
     assert any("not a valid placement level" in error for error in errors)
+
+
+def test_validation_rejects_mismatched_choice_counts():
+    conversations = load_placement_test(DATA_PATH)
+    conversations[0]["questions"][0]["choicesTh"].append("extra")
+    errors = validate_placement_test(conversations)
+    assert any("choicesTh must contain exactly 4 choices" in error for error in errors)

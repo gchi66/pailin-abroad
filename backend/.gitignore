@@ -38,3 +38,5 @@ tests/*
 !tests/test_lesson_translation_validator.py
 !tests/test_lesson_translation_generate.py
 !tests/test_lesson_translation_writer.py
+
+!tests/test_notification_worker.py

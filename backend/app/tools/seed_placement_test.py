@@ -76,15 +76,15 @@ def validate_placement_test(conversations):
                 errors.append(f"{question_label}.promptTh must be a non-empty string.")
 
             choices = question.get("choices")
-            if not isinstance(choices, list) or len(choices) != 5:
-                errors.append(f"{question_label}.choices must contain exactly 5 choices.")
+            if not isinstance(choices, list) or len(choices) != 4:
+                errors.append(f"{question_label}.choices must contain exactly 4 choices.")
                 choices = []
             elif not all(isinstance(choice, str) and choice.strip() for choice in choices):
                 errors.append(f"{question_label}.choices must contain non-empty strings.")
 
             choices_th = question.get("choicesTh")
-            if not isinstance(choices_th, list) or len(choices_th) != 5:
-                errors.append(f"{question_label}.choicesTh must contain exactly 5 choices.")
+            if not isinstance(choices_th, list) or len(choices_th) != 4:
+                errors.append(f"{question_label}.choicesTh must contain exactly 4 choices.")
             elif not all(isinstance(choice, str) and choice.strip() for choice in choices_th):
                 errors.append(f"{question_label}.choicesTh must contain non-empty strings.")
 

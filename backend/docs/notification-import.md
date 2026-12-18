@@ -2,10 +2,10 @@
 
 Four tables support the notification system: `notification_templates`,
 `notification_preferences`, `notification_devices`, and `notification_deliveries`.
-This change creates no Cron job, sends no notifications, and does not replace the
-existing local lesson reminders. Settings UI and the scheduled sender are separate implementation steps. The
-device-registration API and app hookup have a separate rollout described in
-[notification-device-registration.md](notification-device-registration.md).
+The foundation migration creates no Cron job and sends nothing. Device
+registration rollout is described in [notification-device-registration.md](notification-device-registration.md).
+The backend scheduler and receipt worker are implemented separately;
+see [notification-scheduler.md](notification-scheduler.md) for their disabled-by-default rollout.
 
 Apply these migrations to the same Supabase project as the app, in this order:
 
@@ -127,8 +127,9 @@ from actual user state before enqueueing, and store the rendered copy in deliver
 ## Delivery and device contract
 
 Only the backend/service role can write devices, templates or deliveries. Users
-can read their own devices and manage only their own preferences under RLS. New
-preferences opt out of both reminder slots and require a valid IANA timezone.
+can read their own devices. The default-on migration makes reminder configuration
+backend-only and enables both slots by default. Users control notification
+permission through OS settings; timezone values must be valid IANA names.
 Client APIs must verify authentication before reassociating installation IDs/tokens.
 An account switch updates the existing install association; sign-out must deactivate
 it. `DeviceNotRegistered` must deactivate its token. Neither is performed by this

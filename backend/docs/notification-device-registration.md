@@ -5,6 +5,10 @@ notifications and does not enable either reminder preference.
 
 ## Rollout
 
+There is no user-facing reminder switch. Users control notifications through
+iOS/Android settings. The released registration code works with the backend-only
+default-on migration and scheduler, without another Expo Update.
+
 1. Apply `supabase/migrations/20261217_notification_device_registration.sql`
    after the already-applied notification foundation migration. Keep migration
    files in version control; do not rerun the foundation migration.
@@ -13,8 +17,9 @@ notifications and does not enable either reminder preference.
 3. Test the app JavaScript change on a compatible preview installation. Confirm
    that login creates an active `notification_devices` row, permission changes
    update it, logout deactivates it, and switching accounts transfers the install.
-   Verify that timezone and language reach `notification_preferences`, with both
-   reminder switches remaining off unless the user explicitly enables them.
+   Verify that timezone and language reach `notification_preferences`. After the
+   default-on migration, both backend reminder slots default on; OS permission
+   and active device registration still determine whether a phone can receive them.
 4. Publish the tested JavaScript update through the existing Expo Updates setup
    to a compatible runtime. No native dependencies or native configuration were
    changed by this registration work. Do not publish unrelated working-tree
@@ -50,8 +55,9 @@ old association.
 
 Offline logout queues cleanup persistently and retries on the next active app
 session. The server cannot learn about an offline logout until connectivity and
-a retry occur. The scheduler and receipt worker remain separate work, including
-handling Expo `DeviceNotRegistered` responses.
+a retry occur. The scheduler and receipt worker have a separate rollout in
+[notification-scheduler.md](notification-scheduler.md), including handling Expo
+`DeviceNotRegistered` responses.
 
 ## Verification
 
